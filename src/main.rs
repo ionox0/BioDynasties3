@@ -18,7 +18,7 @@ use core::GameSet;
 use debug::DebugPlugin;
 use entities::LifecyclePlugin;
 use rendering::{AnimationPlugin, HoverEffectsPlugin};
-use rts::{CargoIndicatorPlugin, CombatPlugin, ConstructionPlugin, CursorManagerPlugin, FormationPlugin, MovementPlugin, NavigationPlugin, ProductionPlugin, ResourceStatePlugin, SelectionPlugin, UnitCommandsPlugin};
+use rts::{CargoIndicatorPlugin, CombatPlugin, ConstructionPlugin, CursorManagerPlugin, MovementPlugin, NavigationPlugin, ProductionPlugin, ResourceStatePlugin, SelectionPlugin, UnitCommandsPlugin};
 use scene::ScenePlugin;
 use ui::UIPlugin;
 use world::{GridOverlayPlugin, SimpleMaterialPlugin, StaticTerrainPlugin};
@@ -57,7 +57,6 @@ fn main() {
             ConstructionPlugin,
             MovementPlugin,
             UnitCommandsPlugin,
-            FormationPlugin,
             UIPlugin,
         ))
         .add_plugins((ProductionPlugin, AIPlugin, CargoIndicatorPlugin))

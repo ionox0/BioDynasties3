@@ -2,14 +2,12 @@
 //!
 //! Owns: `Movement.target_position / current_velocity`, `Route`
 //! Inputs: `MovementTargetEvent`, `StopMovementEvent`
-//! Outputs: `UnitArrivedEvent` (fired when a unit reaches its target)
+//! Outputs: `UnitArrivedEvent` (fired when a unit reaches its target or is stopped)
 //!
 //! System order each Update frame:
 //!   stop_unit_movement → apply_movement_targets → poll_flow_fields → move_units → sync_position_component
 
 pub mod events;
-pub mod formation;
-pub mod formation_events;
 pub mod navigation;
 pub mod unit_commands;
 
@@ -78,6 +76,7 @@ fn apply_movement_targets(
     for ev in events.read() {
         let Ok((tf, mut mv, mut route)) = units.query.get_mut(ev.entity) else { continue };
         mv.target_position = Some(ev.target_position);
+        mv.last_target = mv.target_position;
         *route = Route::Direct;
         let Some(grid) = grid.as_ref() else { continue };
         let start = tf.translation;
@@ -87,10 +86,10 @@ fn apply_movement_targets(
             continue;
         }
         *route = Route::Pending;
-        let key = grid.0.cell_of(ev.group_goal).unwrap_or(IVec2::MIN);
+        let key = grid.0.cell_of(ev.target_position).unwrap_or(IVec2::MIN);
         orders
             .entry(key)
-            .or_insert_with(|| (ev.group_goal, Vec::new()))
+            .or_insert_with(|| (ev.target_position, Vec::new()))
             .1
             .push(RouteRequest { entity: ev.entity, start, target: ev.target_position });
     }
@@ -100,16 +99,18 @@ fn apply_movement_targets(
     }
 }
 
-/// Clears movement when `StopMovementEvent` fires (sent by combat system).
+/// Clears movement when `StopMovementEvent` fires (sent by combat and collision systems).
 fn stop_unit_movement(
     mut units: Query<(&mut Movement, &mut Route)>,
     mut events: EventReader<StopMovementEvent>,
+    mut arrived: EventWriter<UnitArrivedEvent>,
 ) {
     for ev in events.read() {
         let Ok((mut mv, mut route)) = units.get_mut(ev.entity) else { continue };
         mv.target_position = None;
         mv.current_velocity = Vec3::ZERO;
         *route = Route::Direct;
+        arrived.send(UnitArrivedEvent { entity: ev.entity });
     }
 }
 

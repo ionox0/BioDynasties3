@@ -19,6 +19,7 @@ pub enum UnitType {
     RhinoBeetle,     // Armored tank beetle
     EmperorScorpion, // Heavy melee DPS (Meshy model)
     MajestyBeetle,   // Armored tank beetle (Meshy model)
+    OrchidMantis,    // Ambush melee DPS (Meshy model)
 }
 
 impl BuildingType {
@@ -63,6 +64,7 @@ impl UnitType {
             UnitType::RhinoBeetle => "Rhino Beetle",
             UnitType::EmperorScorpion => "Emperor Scorpion",
             UnitType::MajestyBeetle => "Majesty Beetle",
+            UnitType::OrchidMantis => "Orchid Mantis",
         }
     }
 
@@ -75,7 +77,7 @@ impl UnitType {
         match self {
             UnitType::Fourmi | UnitType::Bee => BuildingType::Queen,
             UnitType::CairnsBirdwing | UnitType::Dragonfly => BuildingType::Nursery,
-            UnitType::RolyPoly | UnitType::Scorpion | UnitType::GoliathBirdeater | UnitType::RhinoBeetle | UnitType::EmperorScorpion | UnitType::MajestyBeetle => BuildingType::WarriorChamber,
+            UnitType::RolyPoly | UnitType::Scorpion | UnitType::GoliathBirdeater | UnitType::RhinoBeetle | UnitType::EmperorScorpion | UnitType::MajestyBeetle | UnitType::OrchidMantis => BuildingType::WarriorChamber,
         }
     }
 

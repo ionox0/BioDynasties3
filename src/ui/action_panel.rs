@@ -315,7 +315,7 @@ fn production_units(building_type: &BuildingType) -> Vec<UnitType> {
     match building_type {
         BuildingType::Queen => vec![UnitType::Fourmi, UnitType::Bee],
         BuildingType::Nursery => vec![UnitType::CairnsBirdwing, UnitType::Dragonfly],
-        BuildingType::WarriorChamber => vec![UnitType::RolyPoly, UnitType::Scorpion, UnitType::GoliathBirdeater, UnitType::RhinoBeetle, UnitType::EmperorScorpion, UnitType::MajestyBeetle],
+        BuildingType::WarriorChamber => vec![UnitType::RolyPoly, UnitType::Scorpion, UnitType::GoliathBirdeater, UnitType::RhinoBeetle, UnitType::EmperorScorpion, UnitType::MajestyBeetle, UnitType::OrchidMantis],
     }
 }
 
@@ -331,5 +331,6 @@ fn unit_label(unit_type: &UnitType) -> &'static str {
         UnitType::RhinoBeetle => "Rhino Beetle",
         UnitType::EmperorScorpion => "Emperor Scorpion",
         UnitType::MajestyBeetle => "Majesty Beetle",
+        UnitType::OrchidMantis => "Orchid Mantis",
     }
 }

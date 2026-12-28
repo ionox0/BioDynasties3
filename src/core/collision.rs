@@ -20,6 +20,7 @@ use crate::core::components::*;
 use crate::core::resources::UnitProximity;
 use crate::core::proximity_grid::ProximityCell;
 use crate::core::GameSet;
+use crate::rts::movement::events::StopMovementEvent;
 
 /// Push strength per unit of overlap (world units out per world unit in).
 const SEPARATION_STRENGTH: f32 = 1.0;
@@ -27,6 +28,8 @@ const SEPARATION_STRENGTH: f32 = 1.0;
 const UNIT_BUFFER: f32 = 0.5;
 /// Extra gap kept between a unit and a building or environment object.
 const BUILDING_BUFFER: f32 = 1.5;
+/// How far a settled crowd may sprawl, relative to a tightly packed circle (about 1).
+const CROWD_SPREAD: f32 = 2.0;
 /// Fraction of the idle push applied to moving units.
 const MOVING_SEPARATION: f32 = 0.25;
 /// Units climb only when closer than this fraction of their summed radii.
@@ -51,6 +54,7 @@ struct Body {
     /// Height above the terrain from climbing (last frame).
     climb: f32,
     idle: bool,
+    last_target: Option<Vec3>,
 }
 
 /// Where a climber rests on the back beneath it.
@@ -70,14 +74,16 @@ type SeparationData = (
     &'static mut Transform,
     &'static CollisionRadius,
     &'static Movement,
+    &'static UnitState,
     Option<&'static Climbing>,
 );
 /// Units that move (excludes buildings and environment objects, which are also obstacles).
 type Mobile = (With<RTSUnit>, Without<Building>, Without<EnvironmentObject>);
 
-/// RTSUnit entities eligible for separation.
+/// RTSUnit entities eligible for separation, and the grid for finding their neighbours.
 #[derive(SystemParam)]
 struct MobileUnits<'w, 's> {
+    proximity: Res<'w, UnitProximity>,
     query: Query<'w, 's, SeparationData, Mobile>,
 }
 
@@ -156,27 +162,30 @@ fn update_unit_proximity(
 }
 
 /// Pushes overlapping units apart and lifts units that crawl over each other.
-/// Direct position correction — no events, no velocity changes.
+/// Units that bump into the crowd at their destination are stopped there.
 fn separate_units(
-    grids: Res<UnitProximity>,
     mut units: MobileUnits,
     obstacles: StaticObstacles,
     time: Res<Time>,
     mut commands: Commands,
+    mut stops: EventWriter<StopMovementEvent>,
 ) {
     let bodies: HashMap<Entity, Body> = units
         .query
         .iter()
-        .map(|(entity, tf, radius, mv, climbing)| {
+        .map(|(entity, tf, radius, mv, _, climbing)| {
             let climb = climbing.map_or(0.0, |c| c.height);
             let idle = mv.target_position.is_none();
-            (entity, Body { pos: tf.translation, radius: radius.radius, climb, idle })
+            (entity, Body { pos: tf.translation, radius: radius.radius, climb, idle, last_target: mv.last_target })
         })
         .collect();
     let dt = time.delta_secs();
-    for (entity, mut tf, ..) in units.query.iter_mut() {
+    for (entity, mut tf, _, _, state, _) in units.query.iter_mut() {
         let Some(&body) = bodies.get(&entity) else { continue };
-        let neighbors = neighbors_of(entity, &body, &grids, &bodies);
+        let neighbors = neighbors_of(entity, &body, &units.proximity, &bodies);
+        if *state == UnitState::Moving && is_destination_full(&body, &neighbors, &bodies) {
+            stops.send(StopMovementEvent { entity });
+        }
         let perch = perch_on(entity, &body, &neighbors);
         let climb = ease_climb(body.climb, perch.as_ref().map_or(0.0, |p| p.height), dt);
         let slide = perch.as_ref().map_or(Vec3::ZERO, |p| p.out * SLIDE_OFF_SPEED * dt);
@@ -214,6 +223,20 @@ fn neighbors_of(
         .into_iter()
         .filter_map(|(other, _, _)| bodies.get(&other).map(|b| (other, *b)))
         .collect()
+}
+
+/// True if a moving `body` has bumped into the crowd already stopped at its destination.
+/// The crowd's combined size limits how far out units may settle, so it fills in as a
+/// blob instead of stopping the whole column behind it.
+fn is_destination_full(body: &Body, neighbors: &[(Entity, Body)], bodies: &HashMap<Entity, Body>) -> bool {
+    let Some(target) = body.last_target.filter(|_| !body.idle) else { return false };
+    let is_settled = |other: &Body| other.idle && other.last_target == body.last_target;
+    let is_touching = |other: &Body| push_away(body.pos, body.radius, other.pos, other.radius, UNIT_BUFFER) != Vec3::ZERO;
+    if !neighbors.iter().any(|(_, other)| is_settled(other) && is_touching(other)) {
+        return false;
+    }
+    let crowd_area: f32 = bodies.values().filter(|b| is_settled(b)).map(|b| b.radius * b.radius).sum();
+    body.pos.xz().distance(target.xz()) < CROWD_SPREAD * crowd_area.sqrt()
 }
 
 /// Push away from crowding neighbours: full strength when idle, gentle while moving.

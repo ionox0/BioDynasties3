@@ -34,8 +34,7 @@ impl EntityFactory {
             Position { translation: position },
             Movement {
                 max_speed: stats.movement.max_speed,
-                current_velocity: Vec3::ZERO,
-                target_position: None,
+                ..default()
             },
             Route::default(),
             CollisionRadius { radius: stats.collision_radius },
@@ -237,6 +236,7 @@ fn unit_model_path(unit_type: &UnitType) -> &'static str {
         UnitType::RhinoBeetle => "models/insects/good/rhino_beetle.glb#Scene0",
         UnitType::EmperorScorpion => "models/insects/good/emperor_scorpion.glb#Scene0",
         UnitType::MajestyBeetle => "models/insects/good/majesty_beetle.glb#Scene0",
+        UnitType::OrchidMantis => "models/insects/good/orchid_mantis.glb#Scene0",
     }
 }
 
@@ -267,5 +267,6 @@ fn unit_model_scale(unit_type: &UnitType) -> f32 {
         UnitType::RhinoBeetle => 5.0,
         UnitType::EmperorScorpion => 15.0,
         UnitType::MajestyBeetle => 12.0,
+        UnitType::OrchidMantis => 18.0,
     }
 }

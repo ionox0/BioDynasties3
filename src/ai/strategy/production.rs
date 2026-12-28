@@ -83,6 +83,6 @@ fn find_building(
 fn military_roster_for_player(player_id: u8) -> Vec<UnitType> {
     match player_id {
         2 => vec![UnitType::CairnsBirdwing, UnitType::Dragonfly],
-        _ => vec![UnitType::Scorpion, UnitType::RhinoBeetle, UnitType::GoliathBirdeater, UnitType::RolyPoly],
+        _ => vec![UnitType::Scorpion, UnitType::RhinoBeetle, UnitType::GoliathBirdeater, UnitType::RolyPoly, UnitType::OrchidMantis],
     }
 }

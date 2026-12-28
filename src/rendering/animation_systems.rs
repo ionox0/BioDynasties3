@@ -165,7 +165,7 @@ fn clip_set(unit_type: &UnitType) -> ClipSet {
         UnitType::Fourmi | UnitType::EmperorScorpion | UnitType::MajestyBeetle => set(0, Some(1), Some(2), Some(3)),
         UnitType::Bee => set(1, Some(0), Some(3), None), // 0 idle, 1 hover, 3 sting
         UnitType::Scorpion => set(4, Some(3), Some(0), Some(1)), // Area Attack, Death, Defend, Idle, Walk
-        UnitType::RhinoBeetle => set(3, Some(2), Some(0), Some(1)), // attack, death, idle, walk
+        UnitType::RhinoBeetle | UnitType::OrchidMantis => set(3, Some(2), Some(0), Some(1)), // attack, death, idle, walk
         // Flyers keep flapping while idle; their attack clip is layered on the flight loop.
         UnitType::Dragonfly | UnitType::CairnsBirdwing => set(0, Some(0), Some(1), None),
         UnitType::RolyPoly => set(0, None, Some(1), None), // 0 walk, 1 ram

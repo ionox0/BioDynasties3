@@ -127,7 +127,7 @@ fn get_unit_role(unit_type: &UnitType) -> UnitRole {
         UnitType::CairnsBirdwing => UnitRole::Scout,
         UnitType::Dragonfly | UnitType::GoliathBirdeater => UnitRole::Elite,
         UnitType::RolyPoly | UnitType::RhinoBeetle | UnitType::MajestyBeetle => UnitRole::Tank,
-        UnitType::Scorpion | UnitType::EmperorScorpion => UnitRole::Dps,
+        UnitType::Scorpion | UnitType::EmperorScorpion | UnitType::OrchidMantis => UnitRole::Dps,
     }
 }
 

@@ -11,7 +11,6 @@ pub mod selection;
 pub use combat::CombatPlugin;
 pub use construction::ConstructionPlugin;
 pub use cursor_manager::CursorManagerPlugin;
-pub use movement::formation::FormationPlugin;
 pub use movement::MovementPlugin;
 pub use movement::navigation::NavigationPlugin;
 pub use movement::unit_commands::UnitCommandsPlugin;

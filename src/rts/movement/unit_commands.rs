@@ -13,9 +13,9 @@ use crate::core::GameSet;
 use crate::core::constants::resource_interaction::RESOURCE_CLICK_RADIUS;
 use crate::core::constants::ui::*;
 use crate::rts::combat::events::CombatStopEvent;
+use crate::world::static_terrain::StaticTerrainHeights;
 use crate::rts::resource::events::{ClearTargetResourceEvent, ResetCargoEvent, SetTargetResourceEvent};
 use super::events::{MovementTargetEvent, UnitArrivedEvent};
-use super::formation_events::FormationMoveEvent;
 
 pub struct UnitCommandsPlugin;
 
@@ -36,7 +36,6 @@ struct CommandTargets<'w, 's> {
     selectables: Query<'w, 's, OrderableUnitData, With<RTSUnit>>,
     resources: Query<'w, 's, (Entity, &'static Transform, &'static ResourceSource)>,
     move_events: EventWriter<'w, MovementTargetEvent>,
-    formation_events: EventWriter<'w, FormationMoveEvent>,
     set_target_events: EventWriter<'w, SetTargetResourceEvent>,
     clear_target_events: EventWriter<'w, ClearTargetResourceEvent>,
     reset_cargo_events: EventWriter<'w, ResetCargoEvent>,
@@ -50,6 +49,7 @@ fn right_click_command(
     windows: Query<&Window>,
     camera_q: Query<(&Camera, &GlobalTransform)>,
     mut targets: CommandTargets,
+    terrain: Res<StaticTerrainHeights>,
 ) {
     if !mouse_button.just_pressed(MouseButton::Right) {
         return;
@@ -77,14 +77,17 @@ fn right_click_command(
     let destination = resource_click
         .as_ref()
         .map(|(_, pos, _)| *pos)
-        .unwrap_or(ground_pos);
+        .unwrap_or_else(|| {
+            let open = terrain.find_passable_near(ground_pos.xz());
+            Vec3::new(open.x, 0.0, open.y)
+        });
 
     let selected: Vec<(Entity, bool, bool)> = targets.selectables.iter()
         .filter(|(_, sel, _, _)| sel.is_selected)
         .map(|(entity, _, gatherer, combat)| (entity, gatherer.is_some(), combat.is_some()))
         .collect();
 
-    // Per-entity: state, resource target, combat stop.
+    // Per-entity: state, resource target, combat stop, movement.
     for &(entity, has_gatherer, has_combat) in &selected {
         if has_gatherer {
             issue_gather_order(&mut targets, entity, &resource_click);
@@ -93,13 +96,6 @@ fn right_click_command(
         if has_combat {
             targets.combat_stop_events.send(CombatStopEvent { entity });
         }
-    }
-
-    // Movement: spread multiple units into a formation; send single unit directly.
-    let entities: Vec<Entity> = selected.iter().map(|&(e, _, _)| e).collect();
-    if entities.len() > 1 {
-        targets.formation_events.send(FormationMoveEvent { units: entities, target: destination });
-    } else if let Some(entity) = entities.into_iter().next() {
         targets.move_events.send(MovementTargetEvent::new(entity, destination));
     }
 }

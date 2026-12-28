@@ -11,7 +11,7 @@ A real-time strategy game built with [Bevy](https://bevyengine.org/) (Rust).
 - Combat system with health and lifecycle management
 - Resource gathering and cargo transport
 - Building construction with grid-based placement
-- Formation movement
+- Group movement
 - AI opponents with goal-driven strategy
 - Time controls (pause, speed up)
 - Selection, hover effects, and tooltip UI

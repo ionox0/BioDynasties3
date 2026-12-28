@@ -1,20 +1,18 @@
 use bevy::prelude::*;
 
 /// Fired to assign a movement destination to a unit.
+/// Units sent to the same destination share one flow field and settle in a crowd around it.
 /// Consumed by MovementPlugin (apply_movement_targets).
 // Owned by: MovementPlugin (apply_movement_targets)
 #[derive(Event, Debug, Clone)]
 pub struct MovementTargetEvent {
     pub entity: Entity,
     pub target_position: Vec3,
-    /// Destination shared by the whole move order; units with the same goal share one flow field.
-    pub group_goal: Vec3,
 }
 
 impl MovementTargetEvent {
-    /// A move order for a single unit (its own target is the group goal).
     pub fn new(entity: Entity, target_position: Vec3) -> Self {
-        Self { entity, target_position, group_goal: target_position }
+        Self { entity, target_position }
     }
 }
 

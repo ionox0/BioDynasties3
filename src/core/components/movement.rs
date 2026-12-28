@@ -20,11 +20,13 @@ pub struct Movement {
     pub max_speed: f32,
     pub current_velocity: Vec3,
     pub target_position: Option<Vec3>,
+    /// Most recent `target_position`, kept after stopping.
+    pub last_target: Option<Vec3>,
 }
 
 impl Default for Movement {
     fn default() -> Self {
-        Self { max_speed: 200.0, current_velocity: Vec3::ZERO, target_position: None }
+        Self { max_speed: 200.0, current_velocity: Vec3::ZERO, target_position: None, last_target: None }
     }
 }
 
