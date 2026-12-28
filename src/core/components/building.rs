@@ -36,7 +36,7 @@ const WORKER_TIME_SCALE: f32 = 0.1;
 impl ProductionQueue {
     /// Seconds this building takes to produce `unit_type`.
     pub fn time_for(&self, unit_type: &UnitType) -> f32 {
-        let scale = if matches!(unit_type, UnitType::Fourmi) { WORKER_TIME_SCALE } else { 1.0 };
+        let scale = if unit_type.is_worker() && !unit_type.is_flyer() { WORKER_TIME_SCALE } else { 1.0 };
         self.production_time * scale
     }
 }

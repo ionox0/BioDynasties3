@@ -29,8 +29,8 @@ pub fn generate_production_goals(goals: &mut GlobalGoalManager, params: &Product
 
 fn worker_type_for_player(player_id: u8) -> UnitType {
     match player_id {
-        2 => UnitType::Bee,
-        _ => UnitType::Fourmi,
+        2 => UnitType::HoneyBeeSoldier,
+        _ => UnitType::HoneypotAnt,
     }
 }
 
@@ -80,9 +80,7 @@ fn find_building(
         .map(|(e, _)| e)
 }
 
+/// Player 2 fields the flying species, everyone else the ground ones.
 fn military_roster_for_player(player_id: u8) -> Vec<UnitType> {
-    match player_id {
-        2 => vec![UnitType::CairnsBirdwing, UnitType::Dragonfly],
-        _ => vec![UnitType::Scorpion, UnitType::RhinoBeetle, UnitType::GoliathBirdeater, UnitType::RolyPoly, UnitType::OrchidMantis],
-    }
+    UnitType::ALL.iter().copied().filter(|unit| !unit.is_worker() && unit.is_flyer() == (player_id == 2)).collect()
 }

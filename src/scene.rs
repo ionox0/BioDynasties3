@@ -49,7 +49,7 @@ fn spawn_player_base(
     for offset in worker_offsets {
         let wp = base_pos + offset;
         let wy = terrain.get_height(wp.x, wp.z) + 1.0;
-        EntityFactory::spawn_unit(&mut commands, &asset_server, UnitType::Fourmi, Vec3::new(wp.x, wy, wp.z), 1);
+        EntityFactory::spawn_unit(&mut commands, &asset_server, UnitType::LeafcutterAntMajor, Vec3::new(wp.x, wy, wp.z), 1);
     }
 }
 
@@ -100,12 +100,12 @@ fn do_spawn_ai_base(commands: &mut Commands, asset_server: &AssetServer, stockpi
 
 /// Spawns AI player 2's base at the south-east corner.
 fn spawn_ai_base_se(mut commands: Commands, asset_server: Res<AssetServer>, mut stockpiles: ResMut<Stockpiles>, terrain: Res<StaticTerrainHeights>) {
-    do_spawn_ai_base(&mut commands, &asset_server, &mut stockpiles, &terrain, AiBaseConfig { player_id: 2, spawn: AI_SPAWN_SE, worker_type: UnitType::Bee });
+    do_spawn_ai_base(&mut commands, &asset_server, &mut stockpiles, &terrain, AiBaseConfig { player_id: 2, spawn: AI_SPAWN_SE, worker_type: UnitType::HoneyBeeSoldier });
 }
 
 /// Spawns AI player 3's base at the north-east corner.
 fn spawn_ai_base_ne(mut commands: Commands, asset_server: Res<AssetServer>, mut stockpiles: ResMut<Stockpiles>, terrain: Res<StaticTerrainHeights>) {
-    do_spawn_ai_base(&mut commands, &asset_server, &mut stockpiles, &terrain, AiBaseConfig { player_id: 3, spawn: AI_SPAWN_NE, worker_type: UnitType::Fourmi });
+    do_spawn_ai_base(&mut commands, &asset_server, &mut stockpiles, &terrain, AiBaseConfig { player_id: 3, spawn: AI_SPAWN_NE, worker_type: UnitType::HoneypotAnt });
 }
 
 // ─── Resource scatter helpers ────────────────────────────────────────────────

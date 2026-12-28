@@ -102,7 +102,7 @@ fn setup_action_panel(mut commands: Commands) {
                 bottom: Val::Px(0.0),
                 left: Val::Px(0.0),
                 right: Val::Px(0.0),
-                height: Val::Px(88.0),
+                min_height: Val::Px(88.0),
                 flex_direction: FlexDirection::Row,
                 padding: UiRect::all(Val::Px(8.0)),
                 column_gap: Val::Px(12.0),
@@ -164,6 +164,7 @@ fn spawn_produce_section(parent: &mut ChildBuilder) {
                 Node {
                     flex_direction: FlexDirection::Row,
                     column_gap: Val::Px(6.0),
+                    row_gap: Val::Px(4.0),
                     flex_wrap: FlexWrap::Wrap,
                     ..default()
                 },
@@ -205,9 +206,9 @@ fn spawn_unit_button(parent: &mut ChildBuilder, building: Entity, unit_type: Uni
     let column = Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() };
     parent.spawn(column).with_children(|col| {
         let single = UnitProductionButton { building, unit_type, count: 1 };
-        spawn_production_button(col, single, unit_label(&unit_type).to_string(), 50.0);
+        spawn_production_button(col, single, unit_type.display_name().to_string(), 38.0);
         let batch = UnitProductionButton { building, unit_type, count: BATCH_SIZE };
-        spawn_production_button(col, batch, format!("×{BATCH_SIZE}"), 18.0);
+        spawn_production_button(col, batch, format!("x{BATCH_SIZE}"), 16.0);
     });
 }
 
@@ -228,7 +229,7 @@ fn spawn_production_button(parent: &mut ChildBuilder, button: UnitProductionButt
             BorderColor(Color::srgb(0.4, 0.4, 0.4)),
         ))
         .with_children(|btn| {
-            btn.spawn((Text::new(label), TextFont { font_size: 9.0, ..default() }, TextColor(Color::WHITE)));
+            btn.spawn((Text::new(label), TextFont { font_size: 9.0, ..default() }, TextColor(Color::WHITE), TextLayout::new_with_justify(JustifyText::Center)));
         });
 }
 
@@ -259,7 +260,7 @@ fn update_units_section(
         return;
     };
     commands.entity(section_entity).with_children(|parent| {
-        for unit_type in production_units(&building.building_type) {
+        for unit_type in UnitType::ALL.iter().copied().filter(|unit| unit.required_building() == building.building_type) {
             spawn_unit_button(parent, building_entity, unit_type);
         }
     });
@@ -303,34 +304,8 @@ fn format_queue(queue: &ProductionQueue) -> String {
     let pct = (queue.progress / queue.time_for(current) * 100.0) as u32;
     let waiting = queue.queued.len().saturating_sub(1);
     if waiting > 0 {
-        format!("Producing: {} ({}%)  +{} waiting", unit_label(current), pct, waiting)
+        format!("Producing: {} ({}%)  +{} waiting", current.display_name(), pct, waiting)
     } else {
-        format!("Producing: {} ({}%)", unit_label(current), pct)
-    }
-}
-
-// ─── Data helpers ─────────────────────────────────────────────────────────────
-
-fn production_units(building_type: &BuildingType) -> Vec<UnitType> {
-    match building_type {
-        BuildingType::Queen => vec![UnitType::Fourmi, UnitType::Bee],
-        BuildingType::Nursery => vec![UnitType::CairnsBirdwing, UnitType::Dragonfly],
-        BuildingType::WarriorChamber => vec![UnitType::RolyPoly, UnitType::Scorpion, UnitType::GoliathBirdeater, UnitType::RhinoBeetle, UnitType::EmperorScorpion, UnitType::MajestyBeetle, UnitType::OrchidMantis],
-    }
-}
-
-fn unit_label(unit_type: &UnitType) -> &'static str {
-    match unit_type {
-        UnitType::Fourmi => "Fourmi",
-        UnitType::Bee => "Bee",
-        UnitType::CairnsBirdwing => "Cairns Birdwing",
-        UnitType::Dragonfly => "Dragonfly",
-        UnitType::RolyPoly => "Roly Poly",
-        UnitType::Scorpion => "Scorpion",
-        UnitType::GoliathBirdeater => "Goliath Birdeater",
-        UnitType::RhinoBeetle => "Rhino Beetle",
-        UnitType::EmperorScorpion => "Emperor Scorpion",
-        UnitType::MajestyBeetle => "Majesty Beetle",
-        UnitType::OrchidMantis => "Orchid Mantis",
+        format!("Producing: {} ({}%)", current.display_name(), pct)
     }
 }

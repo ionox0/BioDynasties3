@@ -81,7 +81,7 @@ fn debug_performance_system(
     *last_perf_log = current_time;
 }
 
-/// F9: spawns a block of player units for movement stress testing.
+/// F9: spawns a block of player units, cycling through every species, for movement stress testing.
 fn stress_spawn_units(
     keys: Res<ButtonInput<KeyCode>>,
     mut commands: Commands,
@@ -97,7 +97,7 @@ fn stress_spawn_units(
         let x = origin.x + (i % columns) as f32 * STRESS_SPAWN_SPACING;
         let z = origin.y + (i / columns) as f32 * STRESS_SPAWN_SPACING;
         let position = Vec3::new(x, terrain.get_height(x, z) + 1.0, z);
-        EntityFactory::spawn_unit(&mut commands, &asset_server, UnitType::RolyPoly, position, 1);
+        EntityFactory::spawn_unit(&mut commands, &asset_server, UnitType::ALL[i % UnitType::ALL.len()], position, 1);
     }
     info!("Stress test: spawned {STRESS_SPAWN_COUNT} units");
 }

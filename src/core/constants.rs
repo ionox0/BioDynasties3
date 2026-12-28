@@ -39,9 +39,8 @@ pub mod camera {
 
 // === COLLISION SYSTEM ===
 pub mod collision {
-    pub const WORKER_ANT_COLLISION_RADIUS: f32 = 6.0;
+    pub const WORKER_COLLISION_RADIUS: f32 = 6.0;
     pub const DEFAULT_UNIT_COLLISION_RADIUS: f32 = 10.0;
-    pub const BEETLE_KNIGHT_COLLISION_RADIUS: f32 = 8.0;
 
     pub const NURSERY_COLLISION_RADIUS: f32 = 8.0;
     pub const WARRIOR_CHAMBER_COLLISION_RADIUS: f32 = 10.0;

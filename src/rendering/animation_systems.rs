@@ -48,21 +48,18 @@ impl Plugin for AnimationPlugin {
 #[derive(Component, Debug, Clone)]
 pub struct UnitAnimationController {
     pub current_state: AnimationState,
-    pub previous_state: AnimationState,
     pub animation_player: Option<Entity>,
-    pub animation_node_index: Option<AnimationNodeIndex>,
-    /// Stores named animation clips mapped to their node indices
-    pub animation_clips: std::collections::HashMap<String, AnimationNodeIndex>,
+    /// Graph node of each clip, in glTF order (empty until the model has loaded).
+    pub clip_nodes: Vec<AnimationNodeIndex>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AnimationState {
     Idle,
     Walking,
-    Running,
     Attacking,
     Death,
-    Special, // For unit-specific animations like flying, eating, etc.
+    Gathering,
 }
 
 #[derive(Event, Debug)]
@@ -81,12 +78,12 @@ pub(crate) struct AnimStateParams<'w, 's> {
 /// Derives animation state from specialized state components each frame.
 /// Priority: Death > InCombat > Gathering > Velocity-based.
 pub fn animation_state_manager(
-    units: Query<(Entity, &UnitAnimationController, &Movement, &RTSUnit)>,
+    units: Query<(Entity, &UnitAnimationController, &Movement)>,
     state: AnimStateParams,
     mut events: EventWriter<AnimationStateChangeEvent>,
 ) {
-    for (entity, controller, movement, rts_unit) in units.iter() {
-        let new_state = derive_animation_state(entity, movement, rts_unit, &state);
+    for (entity, controller, movement) in units.iter() {
+        let new_state = derive_animation_state(entity, movement, &state);
         if controller.current_state != new_state {
             events.send(AnimationStateChangeEvent { entity, new_state });
         }
@@ -96,7 +93,6 @@ pub fn animation_state_manager(
 fn derive_animation_state(
     entity: Entity,
     movement: &Movement,
-    rts_unit: &RTSUnit,
     state: &AnimStateParams,
 ) -> AnimationState {
     if state.health.get(entity).is_ok_and(|h| h.current <= 0.0) {
@@ -106,7 +102,7 @@ fn derive_animation_state(
     if let Ok(us) = state.unit_state.get(entity) {
         match us {
             UnitState::InCombat => return AnimationState::Attacking,
-            UnitState::Gathering => return AnimationState::Special,
+            UnitState::Gathering => return AnimationState::Gathering,
             UnitState::MovingToResource | UnitState::ReturningToBase => {
                 return AnimationState::Walking;
             }
@@ -115,26 +111,7 @@ fn derive_animation_state(
         }
     }
 
-    let velocity = movement.current_velocity.length();
-    if velocity > 0.1 {
-        if rts_unit.unit_type.as_ref().is_some_and(is_flying_unit) {
-            return AnimationState::Special;
-        }
-        if velocity > movement.max_speed * 0.7 {
-            AnimationState::Running
-        } else {
-            AnimationState::Walking
-        }
-    } else {
-        AnimationState::Idle
-    }
-}
-
-fn is_flying_unit(unit_type: &UnitType) -> bool {
-    matches!(
-        unit_type,
-        UnitType::Dragonfly | UnitType::CairnsBirdwing | UnitType::Bee
-    )
+    if movement.current_velocity.length() > 0.1 { AnimationState::Walking } else { AnimationState::Idle }
 }
 
 /// Loops `index`, resuming it if already active. A newly started clip gets a random
@@ -150,113 +127,30 @@ fn play_with_speed(player: &mut AnimationPlayer, index: AnimationNodeIndex, unit
     player.play(index).repeat().set_speed(speed).seek_to(rng.gen_range(0.0..1.0));
 }
 
-/// glTF clip index for each animation role in a unit's model (`None` = model has no such clip).
-struct ClipSet {
-    walk: usize,
-    idle: Option<usize>,
-    attack: Option<usize>,
-    death: Option<usize>,
-}
+/// Clips in every unit model, in glTF order: 0 Attack, 1 Death, 2 Idle, 3 Walk (flight, for flyers).
+const CLIP_COUNT: usize = 4;
 
-fn clip_set(unit_type: &UnitType) -> ClipSet {
-    let set = |walk, idle, attack, death| ClipSet { walk, idle, attack, death };
-    match unit_type {
-        // Meshy models with generated clips: 0 Walk, 1 Idle, 2 Attack, 3 Death.
-        UnitType::Fourmi | UnitType::EmperorScorpion | UnitType::MajestyBeetle => set(0, Some(1), Some(2), Some(3)),
-        UnitType::Bee => set(1, Some(0), Some(3), None), // 0 idle, 1 hover, 3 sting
-        UnitType::Scorpion => set(4, Some(3), Some(0), Some(1)), // Area Attack, Death, Defend, Idle, Walk
-        UnitType::RhinoBeetle | UnitType::OrchidMantis => set(3, Some(2), Some(0), Some(1)), // attack, death, idle, walk
-        // Flyers keep flapping while idle; their attack clip is layered on the flight loop.
-        UnitType::Dragonfly | UnitType::CairnsBirdwing => set(0, Some(0), Some(1), None),
-        UnitType::RolyPoly => set(0, None, Some(1), None), // 0 walk, 1 ram
-        UnitType::GoliathBirdeater => set(0, None, Some(2), None), // 0 walk, 2 fang strike
+fn clip_index(state: &AnimationState) -> usize {
+    match state {
+        AnimationState::Attacking => 0,
+        AnimationState::Death => 1,
+        AnimationState::Idle | AnimationState::Gathering => 2,
+        AnimationState::Walking => 3,
     }
 }
 
-/// Clip to play for a unit type in an animation state.
-fn get_animation_name(unit_type: &UnitType, animation_state: &AnimationState) -> String {
-    let clips = clip_set(unit_type);
-    let index = match animation_state {
-        AnimationState::Idle => clips.idle.unwrap_or(clips.walk),
-        // Special = flying for flyers, gathering for ground units.
-        AnimationState::Special if !is_flying_unit(unit_type) => clips.idle.unwrap_or(clips.walk),
-        AnimationState::Attacking => clips.attack.unwrap_or(clips.walk),
-        AnimationState::Death => clips.death.unwrap_or(clips.walk),
-        AnimationState::Walking | AnimationState::Running | AnimationState::Special => clips.walk,
-    };
-    format!("Animation{index}")
-}
-
-/// Units whose model has a dedicated idle clip (others pause their walk clip when idle).
-fn has_idle_clip(unit_type: Option<&UnitType>) -> bool {
-    unit_type.is_some_and(|ut| clip_set(ut).idle.is_some())
-}
-
-/// Every clip a unit type uses, walk first (the first loaded clip is the default).
-fn get_animations_for_unit(unit_type: &Option<UnitType>) -> Vec<String> {
-    let Some(unit_type) = unit_type else { return vec!["Animation0".to_string()] };
-    let clips = clip_set(unit_type);
-    let mut indices = vec![clips.walk];
-    for index in [clips.idle, clips.attack, clips.death].into_iter().flatten() {
-        if !indices.contains(&index) {
-            indices.push(index);
-        }
-    }
-    indices.into_iter().map(|i| format!("Animation{i}")).collect()
-}
-
-// System to handle animation updates
+/// Records each unit's new animation state and plays the matching clip.
 pub fn update_animations(
     mut animation_events: EventReader<AnimationStateChangeEvent>,
     mut controllers: Query<(&mut UnitAnimationController, &RTSUnit)>,
     mut animation_players: Query<&mut AnimationPlayer>,
 ) {
     for event in animation_events.read() {
-        if let Ok((mut controller, rts_unit)) = controllers.get_mut(event.entity) {
-            // Update animation state
-            controller.previous_state = controller.current_state.clone();
-            controller.current_state = event.new_state.clone();
-
-            // Try to play the animation if we have a player
-            if let Some(player_entity) = controller.animation_player {
-                if let Ok(mut player) = animation_players.get_mut(player_entity) {
-                    // Try to use specific animation for this unit type and state
-                    let mut node_index = controller.animation_node_index;
-
-                    if let Some(unit_type) = &rts_unit.unit_type {
-                        let animation_name = get_animation_name(unit_type, &event.new_state);
-
-                        // Try to find the specific animation first
-                        if let Some(specific_index) = controller.animation_clips.get(&animation_name) {
-                            node_index = Some(*specific_index);
-                            debug!("Using specific animation '{}' for {:?} in state {:?}",
-                                   animation_name, unit_type, event.new_state);
-                        }
-                    }
-
-                    if event.new_state == AnimationState::Idle && !has_idle_clip(rts_unit.unit_type.as_ref()) {
-                        player.pause_all();
-                    } else if let Some(index) = node_index {
-                        play_with_speed(&mut player, index, rts_unit.unit_type.as_ref());
-                    } else {
-                        debug!(
-                            "No animation node index stored for entity {:?}",
-                            event.entity
-                        );
-                    }
-                } else {
-                    warn!(
-                        "AnimationPlayer entity {:?} not found for controller on entity {:?}",
-                        player_entity, event.entity
-                    );
-                }
-            } else {
-                debug!(
-                    "No AnimationPlayer assigned to controller on entity {:?}",
-                    event.entity
-                );
-            }
-        }
+        let Ok((mut controller, rts_unit)) = controllers.get_mut(event.entity) else { continue };
+        controller.current_state = event.new_state.clone();
+        let Some(&node) = controller.clip_nodes.get(clip_index(&event.new_state)) else { continue };
+        let Some(Ok(mut player)) = controller.animation_player.map(|player| animation_players.get_mut(player)) else { continue };
+        play_with_speed(&mut player, node, rts_unit.unit_type.as_ref());
     }
 }
 
@@ -373,10 +267,8 @@ pub fn add_missing_animation_controllers(
 
         let animation_controller = UnitAnimationController {
             current_state: AnimationState::Idle,
-            previous_state: AnimationState::Idle,
             animation_player: None, // Will be populated by find_animation_players system
-            animation_node_index: None, // Will be populated by setup_glb_animations system
-            animation_clips: std::collections::HashMap::new(), // Will be populated by setup_glb_animations system
+            clip_nodes: Vec::new(), // Will be populated by setup_glb_animations system
         };
 
         // Check if entity still exists before trying to add components
@@ -395,7 +287,7 @@ pub(crate) struct SceneAnimationPlayers<'w, 's> {
 }
 
 /// Finds each loaded model's `AnimationPlayer` (often on a child entity), builds its clip graph,
-/// and starts the default clip.
+/// and starts the clip for its current state.
 pub fn setup_glb_animations(
     mut glb_models: PendingGlbModels,
     mut scene: SceneAnimationPlayers,
@@ -415,34 +307,17 @@ pub fn setup_glb_animations(
         controller.animation_player = Some(player_entity);
         let Some(scene_path) = asset_server.get_path(scene_root.0.id()) else { continue };
         let scene_path = scene_path.path().display().to_string();
-        let Some(graph) = build_clip_graph(&scene_path, &rts_unit.unit_type, &mut controller, &asset_server) else {
-            continue;
-        };
+        let clips = (0..CLIP_COUNT).map(|clip| asset_server.load(format!("{scene_path}#Animation{clip}")));
+        let (graph, clip_nodes) = AnimationGraph::from_clips(clips);
+        let node = clip_nodes[clip_index(&controller.current_state)];
+        controller.clip_nodes = clip_nodes;
         if let Some(mut player_commands) = commands.get_entity(player_entity) {
             player_commands.insert(AnimationGraphHandle(animation_graphs.add(graph)));
         }
-        if let (Ok(mut player), Some(node)) = (scene.players.get_mut(player_entity), controller.animation_node_index) {
+        if let Ok(mut player) = scene.players.get_mut(player_entity) {
             play_with_speed(&mut player, node, rts_unit.unit_type.as_ref());
         }
     }
-}
-
-/// Graph of every clip this unit type uses, recording each clip's node in `controller`
-/// (the first becomes the default). `None` if the unit type uses no clips.
-fn build_clip_graph(
-    scene_path: &str,
-    unit_type: &Option<UnitType>,
-    controller: &mut UnitAnimationController,
-    asset_server: &AssetServer,
-) -> Option<AnimationGraph> {
-    let mut graph = AnimationGraph::new();
-    for name in get_animations_for_unit(unit_type) {
-        let clip = asset_server.load(format!("{scene_path}#{name}"));
-        let node = graph.add_clip(clip, 1.0, graph.root);
-        controller.animation_node_index.get_or_insert(node);
-        controller.animation_clips.insert(name, node);
-    }
-    (!controller.animation_clips.is_empty()).then_some(graph)
 }
 
 // Mark component to track that we've searched for an animation player

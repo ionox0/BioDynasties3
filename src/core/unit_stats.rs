@@ -4,6 +4,7 @@
 //! Call `get_unit_stats` to retrieve the complete `UnitStatsConfig` for any unit type.
 
 use crate::core::components::{AttackType, UnitType};
+use crate::core::constants::collision;
 use std::collections::HashMap;
 
 // Base unit statistics
@@ -32,6 +33,7 @@ struct BaseStats {
     pub armor_base: f32,
     pub attack_type: AttackType,
     pub animation_speed: f32,
+    pub model_scale: f32,
 }
 
 /// Health statistics for a unit type.
@@ -67,20 +69,17 @@ pub struct UnitStatsConfig {
     pub movement: MovementStats,
     pub collision_radius: f32,
     pub animation_speed: f32,
+    pub model_scale: f32,
 }
 
 // ─── Dynamic generation ───────────────────────────────────────────────────────
 
 fn generate_unit_stats(unit_type: &UnitType) -> UnitStatsConfig {
-    let role = get_unit_role(unit_type);
+    let role = unit_type.role();
     let role_stats = get_role_base_stats();
     let base = role_stats.get(&role).unwrap();
 
-    let collision_radius = match unit_type {
-        UnitType::Fourmi => crate::core::constants::collision::WORKER_ANT_COLLISION_RADIUS,
-        UnitType::RolyPoly => crate::core::constants::collision::BEETLE_KNIGHT_COLLISION_RADIUS,
-        _ => crate::core::constants::collision::DEFAULT_UNIT_COLLISION_RADIUS,
-    };
+    let collision_radius = if unit_type.is_worker() { collision::WORKER_COLLISION_RADIUS } else { collision::DEFAULT_UNIT_COLLISION_RADIUS };
 
     let base_range = match base.attack_type {
         AttackType::Melee => BASE_MELEE_RANGE,
@@ -89,10 +88,8 @@ fn generate_unit_stats(unit_type: &UnitType) -> UnitStatsConfig {
     let attack_range = collision_radius + base_range;
     let health = BASE_HEALTH * base.health_multiplier;
     let damage = BASE_DAMAGE * base.damage_multiplier;
-    let speed = BASE_SPEED * base.speed_multiplier * match unit_type {
-        UnitType::Bee => 2.0,
-        _ => 1.0,
-    };
+    let forager_boost = if unit_type.is_worker() && unit_type.is_flyer() { 2.0 } else { 1.0 };
+    let speed = BASE_SPEED * base.speed_multiplier * forager_boost;
 
     UnitStatsConfig {
         health: HealthStats {
@@ -113,21 +110,8 @@ fn generate_unit_stats(unit_type: &UnitType) -> UnitStatsConfig {
         },
         movement: MovementStats { max_speed: speed },
         collision_radius,
-        animation_speed: match unit_type {
-            UnitType::GoliathBirdeater => base.animation_speed * 3.0,
-            UnitType::Scorpion | UnitType::Fourmi => base.animation_speed * 2.0,
-            _ => base.animation_speed,
-        },
-    }
-}
-
-fn get_unit_role(unit_type: &UnitType) -> UnitRole {
-    match unit_type {
-        UnitType::Fourmi | UnitType::Bee => UnitRole::Economic,
-        UnitType::CairnsBirdwing => UnitRole::Scout,
-        UnitType::Dragonfly | UnitType::GoliathBirdeater => UnitRole::Elite,
-        UnitType::RolyPoly | UnitType::RhinoBeetle | UnitType::MajestyBeetle => UnitRole::Tank,
-        UnitType::Scorpion | UnitType::EmperorScorpion | UnitType::OrchidMantis => UnitRole::Dps,
+        animation_speed: base.animation_speed,
+        model_scale: base.model_scale,
     }
 }
 
@@ -141,6 +125,7 @@ fn get_role_base_stats() -> HashMap<UnitRole, BaseStats> {
         armor_base: 0.0,
         attack_type: AttackType::Melee,
         animation_speed: 1.5,
+        model_scale: 14.0,
     });
     stats.insert(UnitRole::Tank, BaseStats {
         health_multiplier: 1.8,
@@ -149,6 +134,7 @@ fn get_role_base_stats() -> HashMap<UnitRole, BaseStats> {
         armor_base: 3.0,
         attack_type: AttackType::Melee,
         animation_speed: 0.7,
+        model_scale: 22.0,
     });
     stats.insert(UnitRole::Dps, BaseStats {
         health_multiplier: 0.9,
@@ -157,6 +143,7 @@ fn get_role_base_stats() -> HashMap<UnitRole, BaseStats> {
         armor_base: 0.5,
         attack_type: AttackType::Melee,
         animation_speed: 1.2,
+        model_scale: 20.0,
     });
     stats.insert(UnitRole::Scout, BaseStats {
         health_multiplier: 0.7,
@@ -165,6 +152,7 @@ fn get_role_base_stats() -> HashMap<UnitRole, BaseStats> {
         armor_base: 0.0,
         attack_type: AttackType::Melee,
         animation_speed: 1.4,
+        model_scale: 17.0,
     });
     stats.insert(UnitRole::Siege, BaseStats {
         health_multiplier: 1.5,
@@ -173,6 +161,7 @@ fn get_role_base_stats() -> HashMap<UnitRole, BaseStats> {
         armor_base: 2.0,
         attack_type: AttackType::Siege,
         animation_speed: 0.8,
+        model_scale: 25.0,
     });
     stats.insert(UnitRole::Elite, BaseStats {
         health_multiplier: 2.5,
@@ -181,6 +170,7 @@ fn get_role_base_stats() -> HashMap<UnitRole, BaseStats> {
         armor_base: 3.0,
         attack_type: AttackType::Melee,
         animation_speed: 1.0,
+        model_scale: 27.0,
     });
 
     stats
