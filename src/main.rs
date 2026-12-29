@@ -4,6 +4,7 @@ mod ai;
 mod core;
 mod debug;
 mod entities;
+mod levels;
 mod rendering;
 mod rts;
 mod scene;
@@ -17,6 +18,7 @@ use core::CollisionPlugin;
 use core::GameSet;
 use debug::DebugPlugin;
 use entities::LifecyclePlugin;
+use levels::LevelPlugin;
 use rendering::{AnimationPlugin, HoverEffectsPlugin};
 use rts::{CombatPlugin, ConstructionPlugin, CursorManagerPlugin, MovementPlugin, NavigationPlugin, ProductionPlugin, ResourceStatePlugin, SelectionPlugin, TeamsPlugin, UnitCommandsPlugin};
 use scene::ScenePlugin;
@@ -59,7 +61,7 @@ fn main() {
             UnitCommandsPlugin,
             UIPlugin,
         ))
-        .add_plugins((ProductionPlugin, AIPlugin, TeamsPlugin))
+        .add_plugins((ProductionPlugin, AIPlugin, TeamsPlugin, LevelPlugin))
         .add_observer(entities::entity_factory::style_unit_materials)
         .configure_sets(Update, GameSet::RtsUpdate.before(GameSet::AiGoals))
         .add_systems(Update, apply_deferred

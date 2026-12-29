@@ -3,11 +3,13 @@
 //! Simple, efficient terrain system designed specifically for RTS games.
 //! Preloads the entire map at startup for instant camera response and zero lag.
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use noise::{NoiseFn, Perlin};
 use rand::random;
 use super::triplanar_mapping::SimpleMaterial;
 use tracing::instrument;
+use crate::levels::Level;
 use crate::core::constants::movement::TERRAIN_SIZE;
 
 // Enhanced terrain configuration for dramatic hills and varied landscapes with high granularity
@@ -241,24 +243,30 @@ impl StaticTerrainHeights {
 }
 
 
-/// Spawns the heightfield terrain mesh with its triplanar material.
+#[derive(SystemParam)]
+struct TerrainAssets<'w> {
+    meshes: ResMut<'w, Assets<Mesh>>,
+    materials: ResMut<'w, Assets<SimpleMaterial>>,
+    server: Res<'w, AssetServer>,
+}
+
+/// Spawns the heightfield terrain mesh with the level's ground textures.
 #[instrument(skip_all)]
 fn spawn_terrain_mesh(
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut simple_materials: ResMut<Assets<SimpleMaterial>>,
+    mut assets: TerrainAssets,
     terrain_heights: Res<StaticTerrainHeights>,
-    asset_server: Res<AssetServer>,
+    level: Res<Level>,
 ) {
     let mesh = generate_heightfield_mesh(TERRAIN_SIZE * 2.0, &terrain_heights);
     let material = SimpleMaterial {
-        grass_texture: asset_server.load("textures/rocky_terrain.jpg"),
-        dirt_texture: asset_server.load("textures/rocky_terrain_02.jpg"),
+        grass_texture: assets.server.load(level.high_texture),
+        dirt_texture: assets.server.load(level.low_texture),
         light_direction: Vec3::new(0.5, -1.0, 0.3), // Sun angle: slightly angled from above
     };
     commands.spawn((
-        Mesh3d(meshes.add(mesh)),
-        MeshMaterial3d(simple_materials.add(material)),
+        Mesh3d(assets.meshes.add(mesh)),
+        MeshMaterial3d(assets.materials.add(material)),
         Transform::default(),
         Name::new("Terrain"),
     ));

@@ -18,15 +18,9 @@ impl Default for UnitProximity {
 }
 
 /// The team each player fields. Keyed by player_id (1 = player, 2+ = AI).
-// Owned by: TeamsPlugin (change_teams)
+// Owned by: TeamsPlugin (change_teams); initial value from LevelPlugin
 #[derive(Resource, Debug)]
 pub struct PlayerTeams(pub BTreeMap<u8, Team>);
-
-impl Default for PlayerTeams {
-    fn default() -> Self {
-        Self(BTreeMap::from([(1, Team::Ants), (2, Team::Bees), (3, Team::Spiders)]))
-    }
-}
 
 /// Per-player accumulated resources. Keyed by player_id (1 = player, 2+ = AI).
 #[derive(Resource, Default, Debug)]
@@ -38,7 +32,7 @@ impl Stockpiles {
     }
 }
 
-#[derive(Default, Debug, Clone)]
+#[derive(Default, Debug, Clone, Copy)]
 pub struct Stockpile {
     pub nectar: f32,
     pub chitin: f32,

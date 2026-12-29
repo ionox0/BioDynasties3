@@ -1,7 +1,7 @@
 //! Resource display UI.
 //!
 //! Player 1 resources: top-left bar (always visible).
-//! AI player resources: top-right panel, one row per AI player.
+//! AI player resources: top-right panel, one row per AI player (hidden until I is pressed).
 //!
 //! Both panels read `Stockpiles` directly.
 //! `manage_ai_resource_panels` adds/removes per-player rows as `Stockpiles` keys change,
@@ -115,6 +115,7 @@ fn setup_ai_resource_panel(mut commands: Commands) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.05, 0.05, 0.05, 0.85)),
+            Visibility::Hidden,
             ZIndex(900),
         ))
         .with_children(|p| {

@@ -1,6 +1,7 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use crate::ai::goals::types::{GoalQueueSnapshot, UnifiedGoal};
+use crate::ui::resource_display::AIResourceDisplayPanel;
 
 #[derive(Component)]
 struct GoalsDebugPanel;
@@ -13,7 +14,7 @@ pub struct AIGoalsDebugPlugin;
 impl Plugin for AIGoalsDebugPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup_goals_debug_panel)
-            .add_systems(Update, update_goals_debug);
+            .add_systems(Update, (update_goals_debug, toggle_ai_panels));
     }
 }
 
@@ -31,6 +32,7 @@ fn setup_goals_debug_panel(mut commands: Commands) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.05, 0.05, 0.05, 0.85)),
+            Visibility::Hidden,
             ZIndex(900),
         ))
         .with_children(|p| {
@@ -44,6 +46,24 @@ fn setup_goals_debug_panel(mut commands: Commands) {
                 TextColor(Color::srgb(0.7, 0.9, 0.6)),
             ));
         });
+}
+
+type IsAiPanel = Or<(With<GoalsDebugPanel>, With<AIResourceDisplayPanel>)>;
+
+/// The AI goals and AI resource panels.
+#[derive(SystemParam)]
+struct AiPanels<'w, 's> {
+    query: Query<'w, 's, &'static mut Visibility, IsAiPanel>,
+}
+
+/// I: shows or hides the AI panels.
+fn toggle_ai_panels(keys: Res<ButtonInput<KeyCode>>, mut panels: AiPanels) {
+    if !keys.just_pressed(KeyCode::KeyI) {
+        return;
+    }
+    for mut visibility in &mut panels.query {
+        visibility.toggle_visible_hidden();
+    }
 }
 
 /// The AI goals debug overlay text.

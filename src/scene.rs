@@ -2,7 +2,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use crate::core::components::*;
 use crate::core::constants::{camera, movement};
-use crate::core::resources::{PlayerTeams, Stockpile, Stockpiles};
+use crate::core::resources::PlayerTeams;
 use crate::entities::entity_factory::EntityFactory;
 use crate::entities::prop_factory::{PropFactory, PropType};
 use crate::world::static_terrain::{StaticTerrainHeights, ROCKY_TERRAIN_HEIGHT_THRESHOLD};
@@ -30,13 +30,11 @@ impl Plugin for ScenePlugin {
 fn spawn_bases(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
-    mut stockpiles: ResMut<Stockpiles>,
     terrain: Res<StaticTerrainHeights>,
     teams: Res<PlayerTeams>,
 ) {
     for (player_id, spawn) in [(1, PLAYER_SPAWN), (2, AI_SPAWN_SE), (3, AI_SPAWN_NE)] {
         let Some(team) = teams.0.get(&player_id) else { continue };
-        *stockpiles.get_or_insert_mut(player_id) = Stockpile::starting();
 
         let passable = terrain.find_passable_near(spawn.xz());
         let base_pos = Vec3::new(passable.x, terrain.get_height(passable.x, passable.y), passable.y);
@@ -47,8 +45,6 @@ fn spawn_bases(
             EntityFactory::spawn_unit(&mut commands, &asset_server, worker, Vec3::new(x, terrain.get_height(x, z) + 1.0, z), player_id);
         }
     }
-    // TESTING: extra nectar for building and producing gatherers.
-    stockpiles.get_or_insert_mut(1).nectar = 5000.0;
 }
 
 /// Scatters 50 resource sources across the map using a deterministic LCG.

@@ -16,14 +16,13 @@ pub struct TeamsPlugin;
 
 impl Plugin for TeamsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<PlayerTeams>()
-            .add_event::<TeamSelectedEvent>()
+        app.add_event::<TeamSelectedEvent>()
             // After every Update system is done with the units being replaced.
             .add_systems(PostUpdate, change_teams);
     }
 }
 
-/// Sole writer of `PlayerTeams`. Swaps the player's living units for the new team's species.
+/// Sole writer of `PlayerTeams` once the level has set it. Swaps the player's living units for the new team's species.
 fn change_teams(
     mut commands: Commands,
     mut events: EventReader<TeamSelectedEvent>,
