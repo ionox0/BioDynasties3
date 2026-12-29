@@ -68,9 +68,10 @@ pub(crate) struct CombatTargets<'w, 's> {
     query: Query<'w, 's, (&'static Transform, &'static CollisionRadius), Alive>,
 }
 
+/// Units that pick their own targets. Gatherers only fight when ordered to.
 #[derive(SystemParam)]
 pub(crate) struct CombatUnits<'w, 's> {
-    query: Query<'w, 's, CombatantData>,
+    query: Query<'w, 's, CombatantData, Without<ResourceGatherer>>,
 }
 
 #[derive(SystemParam)]
@@ -96,7 +97,7 @@ pub(crate) struct AliveUnitTransforms<'w, 's> {
 /// Military units (no `ResourceGatherer`) that fight back when hit.
 #[derive(SystemParam)]
 pub(crate) struct MilitaryUnits<'w, 's> {
-    query: Query<'w, 's, Entity, Military>,
+    query: Query<'w, 's, &'static UnitState, Military>,
 }
 
 /// Units that leave a corpse (buildings don't).
@@ -420,14 +421,16 @@ fn apply_armor(base: f32, armor: f32, damage_type: &DamageType) -> f32 {
 
 
 /// When a military unit (no `ResourceGatherer`) takes damage, immediately retarget the attacker.
+/// Units already in combat don't step toward it; the attack loop moves them if it's out of range.
 fn retaliate_on_attack(
     mut damage_events: EventReader<DamageEvent>,
     military: MilitaryUnits,
     mut target_events: EventWriter<CombatTargetEvent>,
 ) {
     for ev in damage_events.read() {
-        if military.query.get(ev.target).is_err() { continue; }
-        target_events.send(CombatTargetEvent { attacker: ev.target, target: ev.attacker, move_to_range: true });
+        let Ok(state) = military.query.get(ev.target) else { continue };
+        let move_to_range = *state != UnitState::InCombat;
+        target_events.send(CombatTargetEvent { attacker: ev.target, target: ev.attacker, move_to_range });
     }
 }
 

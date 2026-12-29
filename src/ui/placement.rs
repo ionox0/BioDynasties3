@@ -90,7 +90,7 @@ fn handle_start_placement_events(
     }
 }
 
-/// N → Nursery, B → Warrior Chamber.
+/// Q → Queen, N → Nursery, B → Warrior Chamber.
 fn placement_hotkeys(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut commands: Commands,
@@ -98,7 +98,8 @@ fn placement_hotkeys(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut placement: ResMut<BuildingPlacement>,
 ) {
-    let chosen = if keyboard.just_pressed(KeyCode::KeyN) { Some(BuildingType::Nursery) }
+    let chosen = if keyboard.just_pressed(KeyCode::KeyQ) { Some(BuildingType::Queen) }
+        else if keyboard.just_pressed(KeyCode::KeyN) { Some(BuildingType::Nursery) }
         else if keyboard.just_pressed(KeyCode::KeyB) { Some(BuildingType::WarriorChamber) }
         else { None };
     if let Some(bt) = chosen {

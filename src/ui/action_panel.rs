@@ -1,5 +1,5 @@
 //! Bottom action bar — always-visible panel combining:
-//!   • BUILD section (left): placement buttons for Nursery and Warrior Chamber.
+//!   • BUILD section (left): placement buttons for Queen, Nursery and Warrior Chamber.
 //!   • PRODUCE section (right): unit buttons for the currently selected building.
 //!
 //! Fires `StartPlacementEvent` and `QueueProductionEvent` via events only.
@@ -127,7 +127,7 @@ fn spawn_build_section(parent: &mut ChildBuilder) {
     parent
         .spawn(Node {
             flex_direction: FlexDirection::Column,
-            width: Val::Px(220.0),
+            width: Val::Px(260.0),
             row_gap: Val::Px(4.0),
             ..default()
         })
@@ -139,6 +139,7 @@ fn spawn_build_section(parent: &mut ChildBuilder) {
             ));
             col.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), ..default() })
                 .with_children(|row| {
+                    spawn_build_button(row, BuildingType::Queen, "Queen", BuildingType::Queen.build_cost_nectar());
                     spawn_build_button(row, BuildingType::Nursery, "Nursery", BuildingType::Nursery.build_cost_nectar());
                     spawn_build_button(row, BuildingType::WarriorChamber, "Warrior", BuildingType::WarriorChamber.build_cost_nectar());
                 });

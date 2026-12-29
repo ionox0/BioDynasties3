@@ -1,19 +1,7 @@
 use crate::core::components::*;
+use crate::rts::cursor_manager::CursorState;
 use bevy::prelude::*;
 use bevy::ecs::system::SystemParam;
-
-/// Resource to track which unit is currently being hovered
-#[derive(Resource, Default)]
-pub struct HoveredUnit {
-    pub entity: Option<Entity>,
-    pub last_update: f32,
-}
-
-/// Resource to track which resource source is currently being hovered
-#[derive(Resource, Default)]
-pub struct HoveredResource {
-    pub entity: Option<Entity>,
-}
 
 /// Component marking the tooltip UI element
 #[derive(Component)]
@@ -52,109 +40,6 @@ pub fn setup_tooltip(mut commands: Commands) {
                 TooltipText,
             ));
         });
-}
-
-/// System to detect which unit is under the cursor
-pub fn unit_hover_detection_system(
-    mut hovered_unit: ResMut<HoveredUnit>,
-    windows: Query<&Window>,
-    camera_q: Query<(&Camera, &GlobalTransform)>,
-    units: Query<(Entity, &Transform, &RTSUnit, &Selectable)>,
-    time: Res<Time>,
-) {
-    let Ok(window) = windows.get_single() else {
-        return;
-    };
-    let Ok((camera, camera_transform)) = camera_q.get_single() else {
-        return;
-    };
-
-    let Some(cursor_position) = window.cursor_position() else {
-        hovered_unit.entity = None;
-        return;
-    };
-
-    // Convert cursor position to world ray
-    let Ok(ray) = camera.viewport_to_world(camera_transform, cursor_position) else {
-        hovered_unit.entity = None;
-        return;
-    };
-
-    // Find the closest unit to the cursor ray
-    let mut closest_distance = f32::INFINITY;
-    let mut closest_entity = None;
-
-    for (entity, transform, _unit, selectable) in units.iter() {
-        // Show tooltips for all units (both player and AI)
-
-        // Calculate distance from ray to unit
-        let to_entity = transform.translation - ray.origin;
-        let projected_distance = to_entity.dot(*ray.direction);
-
-        if projected_distance <= 0.0 {
-            continue;
-        }
-
-        let closest_point = ray.origin + *ray.direction * projected_distance;
-        let distance_to_ray = closest_point.distance(transform.translation);
-
-        // Check if cursor is within selection radius
-        if distance_to_ray < selectable.selection_radius && projected_distance < closest_distance {
-            closest_distance = projected_distance;
-            closest_entity = Some(entity);
-        }
-    }
-
-    // Update hovered unit
-    if hovered_unit.entity != closest_entity {
-        hovered_unit.entity = closest_entity;
-        hovered_unit.last_update = time.elapsed_secs();
-    }
-}
-
-/// Resource nodes the cursor can hover.
-#[derive(SystemParam)]
-pub(crate) struct HoverableResources<'w, 's> {
-    query: Query<'w, 's, (Entity, &'static Transform, &'static CollisionRadius), With<ResourceSource>>,
-}
-
-/// System to detect which resource source is under the cursor
-pub fn resource_hover_detection_system(
-    mut hovered_resource: ResMut<HoveredResource>,
-    windows: Query<&Window>,
-    camera_q: Query<(&Camera, &GlobalTransform)>,
-    resources: HoverableResources,
-) {
-    let Ok(window) = windows.get_single() else { return; };
-    let Ok((camera, camera_transform)) = camera_q.get_single() else { return; };
-
-    let Some(cursor_position) = window.cursor_position() else {
-        hovered_resource.entity = None;
-        return;
-    };
-    let Ok(ray) = camera.viewport_to_world(camera_transform, cursor_position) else {
-        hovered_resource.entity = None;
-        return;
-    };
-
-    let mut closest_distance = f32::INFINITY;
-    let mut closest_entity = None;
-
-    for (entity, transform, collision) in resources.query.iter() {
-        let to_entity = transform.translation - ray.origin;
-        let projected_distance = to_entity.dot(*ray.direction);
-        if projected_distance <= 0.0 {
-            continue;
-        }
-        let closest_point = ray.origin + *ray.direction * projected_distance;
-        let distance_to_ray = closest_point.distance(transform.translation);
-        if distance_to_ray < collision.radius && projected_distance < closest_distance {
-            closest_distance = projected_distance;
-            closest_entity = Some(entity);
-        }
-    }
-
-    hovered_resource.entity = closest_entity;
 }
 
 /// Builds tooltip text for a hovered resource source.
@@ -305,8 +190,7 @@ fn player_display_name(unit: &RTSUnit, unit_state: &UnitStateQueries) -> String 
 
 /// System to update tooltip content and position
 pub fn update_tooltip_system(
-    hovered_unit: Res<HoveredUnit>,
-    hovered_resource: Res<HoveredResource>,
+    cursor: Res<CursorState>,
     unit_data: UnitDataQueries,
     unit_state: UnitStateQueries,
     mut tooltip_ui: TooltipUI,
@@ -318,7 +202,7 @@ pub fn update_tooltip_system(
         return;
     };
 
-    if let Some(entity) = hovered_resource.entity {
+    if let Some(entity) = cursor.hovered {
         if let Some(text) = build_resource_tooltip_content(entity, &unit_data.resource_source_query) {
             show_tooltip(&mut tooltip_style, &mut tooltip_bg, &mut tooltip_text, &tooltip_ui.windows, text);
             *tooltip_bg = BackgroundColor(Color::srgba(0.10, 0.12, 0.05, 0.95));
@@ -326,7 +210,7 @@ pub fn update_tooltip_system(
         }
     }
 
-    let Some((text, player_id)) = build_tooltip_content(hovered_unit.entity, &unit_data, &unit_state) else {
+    let Some((text, player_id)) = build_tooltip_content(cursor.hovered, &unit_data, &unit_state) else {
         tooltip_style.display = Display::None;
         return;
     };

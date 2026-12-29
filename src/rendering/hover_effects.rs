@@ -1,14 +1,6 @@
-use crate::core::components::*;
+use crate::rts::cursor_manager::CursorState;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-
-/// Anything the player can hover: units, buildings and resources.
-type Hoverable = Or<(With<RTSUnit>, With<Building>, With<ResourceSource>)>;
-
-#[derive(SystemParam)]
-pub(crate) struct HoverableEntities<'w, 's> {
-    query: Query<'w, 's, (Entity, &'static Transform, &'static Selectable), Hoverable>,
-}
 
 #[derive(SystemParam)]
 pub(crate) struct CurrentlyHoveredEntities<'w, 's> {
@@ -55,56 +47,15 @@ pub struct OriginalMaterial {
 #[derive(Component, Debug)]
 pub struct HoverEffectApplied;
 
-/// System to detect which entities should be highlighted based on mouse position
-pub fn hover_detection_system(
-    windows: Query<&Window>,
-    camera_q: Query<(&Camera, &GlobalTransform)>,
-    hoverable_entities: HoverableEntities,
-    currently_hovered: CurrentlyHoveredEntities,
-    mut commands: Commands,
-) {
-    let window = windows.single();
-    let Some(cursor_position) = window.cursor_position() else {
-        return;
-    };
-    let Ok((camera, camera_transform)) = camera_q.get_single() else {
-        return; // No camera found, skip hover detection
-    };
-
-    let Ok(ray) = camera.viewport_to_world(camera_transform, cursor_position) else {
-        return;
-    };
-
-    // Find entity closest to the cursor within hover radius
-    let mut closest_entity = None;
-    let mut closest_distance = f32::INFINITY;
-
-    for (entity, transform, selectable) in hoverable_entities.query.iter() {
-        if let Some(projected_distance) = calculate_projected_distance(ray, transform.translation) {
-            let distance_to_ray =
-                calculate_distance_to_ray(ray, transform.translation, projected_distance);
-
-            // Use each entity's individual selection radius (same as click selection)
-            if distance_to_ray < selectable.selection_radius
-                && projected_distance < closest_distance
-            {
-                closest_distance = projected_distance;
-                closest_entity = Some(entity);
-            }
-        }
-    }
-
-    // Remove hover from all currently hovered entities (use try_remove to avoid panics)
-    for entity in currently_hovered.query.iter() {
+/// Marks the entity under the cursor for highlighting.
+pub(crate) fn hover_detection_system(cursor: Res<CursorState>, marked: CurrentlyHoveredEntities, mut commands: Commands) {
+    for entity in marked.query.iter().filter(|&entity| cursor.hovered != Some(entity)) {
         commands.entity(entity).remove::<HoveredEntity>();
     }
-
-    // Add hover to the closest entity if found (check if it still exists)
-    let Some(entity) = closest_entity else {
-        return;
-    };
-    // Use try_insert to avoid panics if entity was despawned between query and command application
-    commands.entity(entity).try_insert(HoveredEntity);
+    let Some(hovered) = cursor.hovered.filter(|&entity| !marked.query.contains(entity)) else { return };
+    if let Some(mut entity) = commands.get_entity(hovered) {
+        entity.try_insert(HoveredEntity);
+    }
 }
 
 /// System to apply green hover effects to newly hovered entities
@@ -254,22 +205,4 @@ fn restore_original_materials_recursive(
             );
         }
     }
-}
-
-/// Helper function to calculate projected distance (reused from unit_commands)
-fn calculate_projected_distance(ray: Ray3d, target_position: Vec3) -> Option<f32> {
-    let to_target = target_position - ray.origin;
-    let projected_distance = to_target.dot(ray.direction.normalize());
-
-    if projected_distance > 0.0 {
-        Some(projected_distance)
-    } else {
-        None
-    }
-}
-
-/// Helper function to calculate distance to ray (reused from unit_commands)
-fn calculate_distance_to_ray(ray: Ray3d, target_position: Vec3, projected_distance: f32) -> f32 {
-    let closest_point = ray.origin + ray.direction.normalize() * projected_distance;
-    closest_point.distance(target_position)
 }

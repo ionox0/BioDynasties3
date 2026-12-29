@@ -78,8 +78,6 @@ pub mod resources {
 
 // === RESOURCE INTERACTION ===
 pub mod resource_interaction {
-    /// Right-clicks within this distance of a resource target it.
-    pub const RESOURCE_CLICK_RADIUS: f32 = 150.0;
     /// Gathering happens within this distance of a resource.
     pub const GATHERING_DISTANCE: f32 = 40.0;
     /// Resources are delivered within this distance of a drop-off building.

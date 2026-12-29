@@ -1,78 +1,68 @@
+use super::events::CargoPickedUpEvent;
+use super::limbs::{Limb, LimbCutter};
 use crate::core::components::*;
-use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-/// Marker for the green sphere shown while a gatherer is returning to base.
-// Owned by: CargoIndicatorPlugin
+/// Where a limb is held relative to the carrier's head bone, in model units.
+const LIMB_OFFSET: Vec3 = Vec3::new(0.0, 0.22, 0.3);
+
+/// What a gatherer visibly carries: a limb cut from a corpse, or a green sphere for other resources.
+// Owned by: ResourceStatePlugin (show_cargo, hide_cargo)
 #[derive(Component)]
-struct CargoIndicator {
-    target: Entity,
+pub(super) struct CargoIndicator {
+    gatherer: Entity,
 }
 
-type LivingGatherer = (With<ResourceGatherer>, Without<Dying>);
-
-/// Living gatherers and their current activity.
-#[derive(SystemParam)]
-struct LivingGatherers<'w, 's> {
-    query: Query<'w, 's, (Entity, &'static UnitState), LivingGatherer>,
-}
-
-pub struct CargoIndicatorPlugin;
-
-impl Plugin for CargoIndicatorPlugin {
-    fn build(&self, app: &mut App) {
-        app.add_systems(Update, (spawn_cargo_indicators, despawn_cargo_indicators).chain());
-    }
-}
-
-fn spawn_cargo_indicators(
+pub(super) fn show_cargo(
     mut commands: Commands,
-    returners: LivingGatherers,
-    existing: Query<&CargoIndicator>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    mut events: EventReader<CargoPickedUpEvent>,
+    mut cutter: LimbCutter,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    for (entity, state) in returners.query.iter() {
-        if *state != UnitState::ReturningToBase {
+    for event in events.read() {
+        if let Some(limb) = cutter.sever(event.source) {
+            attach_limb(&mut commands, &cutter, limb, event);
             continue;
         }
-        let has_indicator = existing.iter().any(|ind| ind.target == entity);
-        if has_indicator {
-            continue;
-        }
-        let sphere = commands
-            .spawn((
-                Mesh3d(meshes.add(Sphere::new(0.67))),
-                MeshMaterial3d(materials.add(StandardMaterial {
-                    base_color: Color::srgb(0.22, 0.38, 0.08),
-                    emissive: LinearRgba::new(0.05, 0.10, 0.02, 1.0),
-                    metallic: 0.1,
-                    perceptual_roughness: 0.8,
-                    reflectance: 0.2,
-                    ..default()
-                })),
-                Transform::from_translation(Vec3::new(0.0, 2.5, -1.0)),
-                CargoIndicator { target: entity },
-            ))
-            .id();
-        commands.entity(entity).add_child(sphere);
+        commands.entity(event.gatherer).with_child((
+            CargoIndicator { gatherer: event.gatherer },
+            Mesh3d(cutter.meshes.add(Sphere::new(0.67))),
+            MeshMaterial3d(materials.add(sphere_material())),
+            Transform::from_xyz(0.0, 2.5, -1.0),
+        ));
     }
 }
 
-fn despawn_cargo_indicators(
-    mut commands: Commands,
-    indicators: Query<(Entity, &CargoIndicator)>,
-    units: Query<&UnitState>,
-) {
-    for (indicator_entity, indicator) in indicators.iter() {
-        let should_despawn = units
-            .get(indicator.target)
-            .map_or(true, |state| *state != UnitState::ReturningToBase);
-        if should_despawn {
-            commands
-                .entity(indicator.target)
-                .remove_children(&[indicator_entity]);
-            commands.entity(indicator_entity).despawn();
+/// Puts the limb on the carrier's head at the size it had on the corpse.
+fn attach_limb(commands: &mut Commands, cutter: &LimbCutter, limb: Limb, event: &CargoPickedUpEvent) {
+    let gatherer = event.gatherer;
+    let Ok([carrier, corpse]) = cutter.transforms.get_many([gatherer, event.source]) else { return };
+    let scale = corpse.scale.x / carrier.scale.x;
+    let head = cutter.children.iter_descendants(gatherer).find(|&bone| cutter.names.get(bone).is_ok_and(|name| name.as_str() == "Head"));
+    commands.entity(head.unwrap_or(gatherer)).with_child((
+        CargoIndicator { gatherer },
+        Mesh3d(limb.mesh),
+        limb.material,
+        Transform::from_translation(LIMB_OFFSET).with_scale(Vec3::splat(scale)),
+    ));
+}
+
+fn sphere_material() -> StandardMaterial {
+    StandardMaterial {
+        base_color: Color::srgb(0.22, 0.38, 0.08),
+        emissive: LinearRgba::new(0.05, 0.10, 0.02, 1.0),
+        metallic: 0.1,
+        perceptual_roughness: 0.8,
+        reflectance: 0.2,
+        ..default()
+    }
+}
+
+/// Removes cargo once it is delivered or dropped, or its carrier dies.
+pub(super) fn hide_cargo(mut commands: Commands, indicators: Query<(Entity, &CargoIndicator)>, gatherers: Query<&ResourceGatherer>) {
+    for (entity, indicator) in &indicators {
+        if gatherers.get(indicator.gatherer).map_or(true, |gatherer| gatherer.carried_amount == 0.0) {
+            commands.entity(entity).despawn_recursive();
         }
     }
 }

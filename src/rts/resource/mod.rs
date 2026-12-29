@@ -1,12 +1,14 @@
-pub mod cargo_indicator;
+mod cargo_indicator;
 pub mod events;
 pub mod gathering;
+mod limbs;
 
 use crate::core::components::*;
 use crate::core::GameSet;
 use crate::core::resources::Stockpiles;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use self::cargo_indicator::{hide_cargo, show_cargo};
 use self::events::*;
 use self::gathering::gathering_system;
 
@@ -39,6 +41,7 @@ impl Plugin for ResourceStatePlugin {
             .add_event::<SetTargetResourceEvent>()
             .add_event::<ResetCargoEvent>()
             .add_event::<ResourceDepletedEvent>()
+            .add_event::<CargoPickedUpEvent>()
             .add_systems(
                 Update,
                 (
@@ -46,6 +49,8 @@ impl Plugin for ResourceStatePlugin {
                     resource_state_system,
                     update_gathering_states,
                     gathering_system,
+                    show_cargo,
+                    hide_cargo,
                     despawn_depleted_resources,
                 )
                     .chain()

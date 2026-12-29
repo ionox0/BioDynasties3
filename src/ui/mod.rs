@@ -14,18 +14,13 @@ use ai_goals_debug::AIGoalsDebugPlugin;
 use biome_picker::BiomePickerPlugin;
 use placement::PlacementPlugin;
 use resource_display::ResourceDisplayPlugin;
-use tooltip::{
-    setup_tooltip, unit_hover_detection_system, resource_hover_detection_system,
-    update_tooltip_system, HoveredUnit, HoveredResource,
-};
+use tooltip::{setup_tooltip, update_tooltip_system};
 
 pub struct UIPlugin;
 
 impl Plugin for UIPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<HoveredUnit>()
-            .init_resource::<HoveredResource>()
-            .init_resource::<icons::UIIcons>()
+        app.init_resource::<icons::UIIcons>()
             .add_plugins((
                 ResourceDisplayPlugin,
                 ActionPanelPlugin,
@@ -34,9 +29,6 @@ impl Plugin for UIPlugin {
                 BiomePickerPlugin,
             ))
             .add_systems(Startup, (setup_tooltip, icons::load_ui_icons))
-            .add_systems(
-                Update,
-                (unit_hover_detection_system, resource_hover_detection_system, update_tooltip_system).chain(),
-            );
+            .add_systems(Update, update_tooltip_system);
     }
 }

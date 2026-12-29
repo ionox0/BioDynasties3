@@ -152,7 +152,7 @@ pub fn update_animations(
 }
 
 /// Ground the walk clips cover per second at normal playback, in model units.
-const WALK_CLIP_SPEED: f32 = 0.55;
+const WALK_CLIP_SPEED: f32 = 0.9;
 /// Fastest walk playback (10 strides per second); beyond this, legs strobe at 60 fps.
 const MAX_WALK_PLAYBACK: f32 = 8.0;
 

@@ -29,3 +29,10 @@ pub struct ResetCargoEvent {
 pub struct ResourceDepletedEvent {
     pub resource_entity: Entity,
 }
+
+/// Fired when an empty gatherer picks up the first of its cargo, while `source` still exists.
+#[derive(Event, Debug, Clone)]
+pub struct CargoPickedUpEvent {
+    pub gatherer: Entity,
+    pub source: Entity,
+}

@@ -15,6 +15,5 @@ pub use movement::MovementPlugin;
 pub use movement::navigation::NavigationPlugin;
 pub use movement::unit_commands::UnitCommandsPlugin;
 pub use production::ProductionPlugin;
-pub use resource::cargo_indicator::CargoIndicatorPlugin;
 pub use resource::ResourceStatePlugin;
 pub use selection::SelectionPlugin;

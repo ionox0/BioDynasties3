@@ -18,7 +18,7 @@ use core::GameSet;
 use debug::DebugPlugin;
 use entities::LifecyclePlugin;
 use rendering::{AnimationPlugin, HoverEffectsPlugin};
-use rts::{CargoIndicatorPlugin, CombatPlugin, ConstructionPlugin, CursorManagerPlugin, MovementPlugin, NavigationPlugin, ProductionPlugin, ResourceStatePlugin, SelectionPlugin, UnitCommandsPlugin};
+use rts::{CombatPlugin, ConstructionPlugin, CursorManagerPlugin, MovementPlugin, NavigationPlugin, ProductionPlugin, ResourceStatePlugin, SelectionPlugin, UnitCommandsPlugin};
 use scene::ScenePlugin;
 use ui::UIPlugin;
 use world::{GridOverlayPlugin, SimpleMaterialPlugin, StaticTerrainPlugin};
@@ -59,7 +59,7 @@ fn main() {
             UnitCommandsPlugin,
             UIPlugin,
         ))
-        .add_plugins((ProductionPlugin, AIPlugin, CargoIndicatorPlugin))
+        .add_plugins((ProductionPlugin, AIPlugin))
         .add_observer(entities::entity_factory::style_unit_materials)
         .configure_sets(Update, GameSet::RtsUpdate.before(GameSet::AiGoals))
         .add_systems(Update, apply_deferred

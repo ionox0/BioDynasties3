@@ -1,4 +1,5 @@
 use crate::core::components::*;
+use crate::rts::cursor_manager::CursorState;
 use crate::world::static_terrain::StaticTerrainHeights;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -95,10 +96,11 @@ fn is_click_in_game_area(cursor_position: Vec2, window: &Window) -> bool {
         && cursor_position.y < (window_size.y - BOTTOM_UI_HEIGHT)
 }
 
-/// System for raycast-based single-click selection.
+/// Selects the highlighted unit or building on left click.
 /// Fires SelectionChangedEvent / SelectionClearedEvent instead of mutating Selectable directly.
-pub fn click_selection_system(
+pub(crate) fn click_selection_system(
     input: SelectionInput,
+    cursor: Res<CursorState>,
     selectables: PlayerSelectables,
     mut events: SelectionEvents,
 ) {
@@ -110,61 +112,17 @@ pub fn click_selection_system(
     if !is_click_in_game_area(cursor_position, window) {
         return;
     }
-    let Ok((camera, camera_transform)) = input.cameras.get_single() else { return };
-    let Ok(ray) = camera.viewport_to_world(camera_transform, cursor_position) else { return };
 
     let shift_held = input.is_shift_held();
     if !shift_held {
         events.cleared.send(SelectionClearedEvent);
     }
-    let Some(selected_entity) = find_closest_entity_to_ray(&selectables.query, ray) else { return };
-    // Shift toggles the clicked unit; a plain click selects it.
-    let is_selected = !shift_held
-        || selectables.query.get(selected_entity).map_or(true, |(_, s, _, _)| !s.is_selected);
-    events.changed.send(SelectionChangedEvent { entity: selected_entity, is_selected });
-}
-
-fn find_closest_entity_to_ray(
-    selectables: &Query<(Entity, &Selectable, &Transform, &RTSUnit)>,
-    ray: Ray3d,
-) -> Option<Entity> {
-    let mut closest_entity = None;
-    let mut closest_distance = f32::INFINITY;
-
-    for (entity, selectable, transform, unit) in selectables.iter() {
-        if unit.player_id != 1 {
-            continue;
-        }
-
-        let to_unit = transform.translation - ray.origin;
-        let projected_distance = to_unit.dot(ray.direction.normalize());
-        if projected_distance <= 0.0 {
-            continue;
-        }
-
-        let closest_point = ray.origin + ray.direction.normalize() * projected_distance;
-        let distance_to_ray = closest_point.distance(transform.translation);
-        let camera_distance = ray.origin.distance(transform.translation);
-        let effective_radius = scaled_selection_radius(selectable.selection_radius, camera_distance);
-
-        if distance_to_ray < effective_radius && projected_distance < closest_distance {
-            closest_distance = projected_distance;
-            closest_entity = Some(entity);
-        }
+    let Some((entity, selectable, _, unit)) = cursor.hovered.and_then(|entity| selectables.query.get(entity).ok()) else { return };
+    if unit.player_id != 1 {
+        return;
     }
-
-    closest_entity
-}
-
-fn scaled_selection_radius(base_radius: f32, camera_distance: f32) -> f32 {
-    let scale = if camera_distance <= 100.0 {
-        1.0
-    } else if camera_distance <= 500.0 {
-        1.0 + (camera_distance - 100.0) / 200.0
-    } else {
-        3.0 + (camera_distance / 500.0).log2().max(0.0)
-    };
-    (base_radius * scale).max(10.0)
+    // Shift toggles the clicked unit; a plain click selects it.
+    events.changed.send(SelectionChangedEvent { entity, is_selected: !shift_held || !selectable.is_selected });
 }
 
 /// Drag-box state and the on-screen box it draws.

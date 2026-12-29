@@ -8,6 +8,8 @@
 //! - Building/environment separation always applies (units must not clip geometry).
 //! - Idle units are pushed apart fully; moving units only gently, so separation
 //!   spreads a column out without fighting flow-field steering.
+//! - Units attacking in range hold their ground, so reinforcements flow around the
+//!   front line instead of shoving it.
 //! - Units squeezed deep into each other crawl over: the smaller one rides up the
 //!   back of a grounded neighbour (never more than one body high), tilts to its
 //!   slope, and slides off the far side.
@@ -54,6 +56,7 @@ struct Body {
     /// Height above the terrain from climbing (last frame).
     climb: f32,
     idle: bool,
+    is_fighting: bool,
     last_target: Option<Vec3>,
 }
 
@@ -173,10 +176,12 @@ fn separate_units(
     let bodies: HashMap<Entity, Body> = units
         .query
         .iter()
-        .map(|(entity, tf, radius, mv, _, climbing)| {
+        .map(|(entity, tf, radius, mv, state, climbing)| {
             let climb = climbing.map_or(0.0, |c| c.height);
             let idle = mv.target_position.is_none();
-            (entity, Body { pos: tf.translation, radius: radius.radius, climb, idle, last_target: mv.last_target })
+            // `MovingToCombat` while stopped means in range, waiting to land the first hit.
+            let is_fighting = idle && matches!(state, UnitState::InCombat | UnitState::MovingToCombat);
+            (entity, Body { pos: tf.translation, radius: radius.radius, climb, idle, is_fighting, last_target: mv.last_target })
         })
         .collect();
     let dt = time.delta_secs();
@@ -239,8 +244,11 @@ fn is_destination_full(body: &Body, neighbors: &[(Entity, Body)], bodies: &HashM
     body.pos.xz().distance(target.xz()) < CROWD_SPREAD * crowd_area.sqrt()
 }
 
-/// Push away from crowding neighbours: full strength when idle, gentle while moving.
+/// Push away from crowding neighbours: full strength when idle, gentle while moving, none while fighting.
 fn crowd_push(body: &Body, neighbors: &[(Entity, Body)]) -> Vec3 {
+    if body.is_fighting {
+        return Vec3::ZERO;
+    }
     let strength = if body.idle { 1.0 } else { MOVING_SEPARATION };
     let push: Vec3 = neighbors
         .iter()

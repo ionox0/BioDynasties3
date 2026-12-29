@@ -69,8 +69,8 @@ use crate::core::components::*;
 use super::GatheringState;
 use crate::core::constants::resource_interaction::{GATHERING_DISTANCE, DROPOFF_TRAVEL_DISTANCE};
 use crate::core::resources::Stockpiles;
-use super::events::{ClearTargetResourceEvent, ResetCargoEvent, ResourceDepletedEvent};
-use crate::rts::movement::events::MovementTargetEvent;
+use super::events::{CargoPickedUpEvent, ClearTargetResourceEvent, ResetCargoEvent, ResourceDepletedEvent};
+use crate::rts::movement::events::{MovementTargetEvent, StopMovementEvent};
 
 type GathererQuery<'w, 's> = Query<
     'w, 's,
@@ -91,9 +91,11 @@ pub(super) struct GatheringCtx<'w, 's> {
     buildings: Query<'w, 's, (Entity, &'static Transform, &'static Building)>,
     movements: Query<'w, 's, &'static Movement>,
     move_events: EventWriter<'w, MovementTargetEvent>,
+    stop_events: EventWriter<'w, StopMovementEvent>,
     clear_target_events: EventWriter<'w, ClearTargetResourceEvent>,
     reset_cargo_events: EventWriter<'w, ResetCargoEvent>,
     resource_depleted_events: EventWriter<'w, ResourceDepletedEvent>,
+    cargo_picked_up_events: EventWriter<'w, CargoPickedUpEvent>,
 }
 
 /// Core gathering loop — runs each frame for all active gatherers.
@@ -109,10 +111,11 @@ pub(super) fn gathering_system(
             }
             UnitState::ReturningToBase | UnitState::DeliveringResources => {
                 if tick_delivery(entity, &gatherer, unit, transform, &mut ctx) {
-                    if let Some(res) = gatherer.target_resource {
-                        if let Ok((_, res_tf)) = resources.get(res) {
-                            ctx.move_events.send(MovementTargetEvent::new(entity, res_tf.translation));
-                        }
+                    let next = gatherer.target_resource.and_then(|resource| resources.get(resource).ok());
+                    if let Some((_, resource_tf)) = next {
+                        ctx.move_events.send(MovementTargetEvent::new(entity, resource_tf.translation));
+                    } else {
+                        ctx.stop_events.send(StopMovementEvent { entity }); // Or it would push against the building forever.
                     }
                 }
             }
@@ -152,6 +155,9 @@ fn tick_gathering(
         .min(gatherer.capacity - gatherer.carried_amount)
         .min(resource.amount);
 
+    if gatherer.carried_amount == 0.0 && gather_amt > 0.0 {
+        ctx.cargo_picked_up_events.send(CargoPickedUpEvent { gatherer: entity, source: resource_entity });
+    }
     gatherer.carried_amount += gather_amt;
     gatherer.resource_type = Some(resource.resource_type.clone());
     resource.amount -= gather_amt;
@@ -172,15 +178,19 @@ fn tick_delivery(
     transform: &Transform,
     ctx: &mut GatheringCtx,
 ) -> bool {
-    let Some((_, building_pos)) = find_nearest_dropoff(unit.player_id, transform.translation, &ctx.buildings) else {
+    let dropoffs = dropoffs(unit.player_id, &ctx.buildings);
+    let nearest = dropoffs.iter().copied()
+        .min_by(|a, b| a.distance(transform.translation).total_cmp(&b.distance(transform.translation)));
+    let Some(building_pos) = nearest else {
         return false; // No valid building yet — worker waits.
     };
 
     let dist = (transform.translation.xz() - building_pos.xz()).length();
     if dist > DROPOFF_TRAVEL_DISTANCE {
-        let already_moving = ctx.movements.get(entity)
-            .is_ok_and(|m| m.target_position.is_some());
-        if !already_moving {
+        // Any other destination is left over from before the worker loaded up.
+        let is_heading_to_dropoff = ctx.movements.get(entity)
+            .is_ok_and(|movement| movement.target_position.is_some_and(|target| dropoffs.contains(&target)));
+        if !is_heading_to_dropoff {
             ctx.move_events.send(MovementTargetEvent::new(entity, building_pos));
         }
         return false;
@@ -196,12 +206,8 @@ fn tick_delivery(
     true
 }
 
-/// Returns the nearest complete dropoff building owned by `player_id`, if any.
-fn find_nearest_dropoff(
-    player_id: u8,
-    pos: Vec3,
-    buildings: &Query<(Entity, &Transform, &Building)>,
-) -> Option<(Entity, Vec3)> {
+/// Positions of `player_id`'s complete dropoff buildings.
+fn dropoffs(player_id: u8, buildings: &Query<(Entity, &Transform, &Building)>) -> Vec<Vec3> {
     buildings
         .iter()
         .filter(|(_, _, b)| {
@@ -209,10 +215,6 @@ fn find_nearest_dropoff(
                 && b.is_complete
                 && matches!(b.building_type, BuildingType::Queen | BuildingType::Nursery)
         })
-        .map(|(e, tf, _)| (e, tf.translation))
-        .min_by(|a, b| {
-            a.1.distance(pos)
-                .partial_cmp(&b.1.distance(pos))
-                .unwrap()
-        })
+        .map(|(_, tf, _)| tf.translation)
+        .collect()
 }
