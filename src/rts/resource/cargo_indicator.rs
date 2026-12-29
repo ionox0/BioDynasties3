@@ -3,7 +3,7 @@ use super::limbs::{Limb, LimbCutter};
 use crate::core::components::*;
 use bevy::prelude::*;
 
-/// Where a limb is held relative to the carrier's head bone, in model units.
+/// Where a limb is held relative to the carrier's head (or body) bone, in model units.
 const LIMB_OFFSET: Vec3 = Vec3::new(0.0, 0.22, 0.3);
 
 /// What a gatherer visibly carries: a limb cut from a corpse, or a green sphere for other resources.
@@ -26,7 +26,7 @@ pub(super) fn show_cargo(
         }
         commands.entity(event.gatherer).with_child((
             CargoIndicator { gatherer: event.gatherer },
-            Mesh3d(cutter.meshes.add(Sphere::new(0.67))),
+            Mesh3d(cutter.meshes.add(Sphere::new(0.134))),
             MeshMaterial3d(materials.add(sphere_material())),
             Transform::from_xyz(0.0, 2.5, -1.0),
         ));
@@ -38,8 +38,9 @@ fn attach_limb(commands: &mut Commands, cutter: &LimbCutter, limb: Limb, event: 
     let gatherer = event.gatherer;
     let Ok([carrier, corpse]) = cutter.transforms.get_many([gatherer, event.source]) else { return };
     let scale = corpse.scale.x / carrier.scale.x;
-    let head = cutter.children.iter_descendants(gatherer).find(|&bone| cutter.names.get(bone).is_ok_and(|name| name.as_str() == "Head"));
-    commands.entity(head.unwrap_or(gatherer)).with_child((
+    let find_bone = |wanted: &str| cutter.children.iter_descendants(gatherer).find(|&bone| cutter.names.get(bone).is_ok_and(|name| name.as_str() == wanted));
+    let grip = find_bone("Head").or_else(|| find_bone("Body")); // Spiders, scorpions and centipedes have no head bone.
+    commands.entity(grip.unwrap_or(gatherer)).with_child((
         CargoIndicator { gatherer },
         Mesh3d(limb.mesh),
         limb.material,

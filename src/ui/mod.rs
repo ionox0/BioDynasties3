@@ -6,6 +6,7 @@ pub mod biome_picker;
 pub mod icons;
 pub mod placement;
 pub mod resource_display;
+pub mod team_picker;
 pub mod tooltip;
 
 use bevy::prelude::*;
@@ -14,6 +15,7 @@ use ai_goals_debug::AIGoalsDebugPlugin;
 use biome_picker::BiomePickerPlugin;
 use placement::PlacementPlugin;
 use resource_display::ResourceDisplayPlugin;
+use team_picker::TeamPickerPlugin;
 use tooltip::{setup_tooltip, update_tooltip_system};
 
 pub struct UIPlugin;
@@ -27,6 +29,7 @@ impl Plugin for UIPlugin {
                 PlacementPlugin,
                 AIGoalsDebugPlugin,
                 BiomePickerPlugin,
+                TeamPickerPlugin,
             ))
             .add_systems(Startup, (setup_tooltip, icons::load_ui_icons))
             .add_systems(Update, update_tooltip_system);

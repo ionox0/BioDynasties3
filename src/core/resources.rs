@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use bevy::prelude::*;
 use crate::core::proximity_grid::UnitProximityGrid;
-use crate::core::components::ResourceType;
+use crate::core::components::{ResourceType, Team};
 
 /// Proximity grid of all units, used for separation queries.
 #[derive(Resource, Debug)]
@@ -14,6 +14,17 @@ impl Default for UnitProximity {
         Self {
             grid: UnitProximityGrid::with_default_size(),
         }
+    }
+}
+
+/// The team each player fields. Keyed by player_id (1 = player, 2+ = AI).
+// Owned by: TeamsPlugin (change_teams)
+#[derive(Resource, Debug)]
+pub struct PlayerTeams(pub BTreeMap<u8, Team>);
+
+impl Default for PlayerTeams {
+    fn default() -> Self {
+        Self(BTreeMap::from([(1, Team::Ants), (2, Team::Bees), (3, Team::Spiders)]))
     }
 }
 

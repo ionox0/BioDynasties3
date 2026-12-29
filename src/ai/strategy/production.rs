@@ -2,9 +2,9 @@
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use rand::seq::SliceRandom;
-use crate::core::components::{Building, BuildingType, ProductionQueue, UnitType};
-use crate::core::resources::Stockpiles;
+use rand::seq::{IteratorRandom, SliceRandom};
+use crate::core::components::{Building, BuildingType, ProductionQueue, Team, UnitType};
+use crate::core::resources::{PlayerTeams, Stockpiles};
 use crate::ai::goals::types::{GlobalGoalManager, UnifiedGoal};
 
 const WORKER_PRIORITY: f32 = 5.0;
@@ -15,22 +15,14 @@ const WORKERS_PER_EVAL: u32 = 5;
 pub(crate) struct ProductionParams<'w, 's> {
     pub(crate) buildings: Query<'w, 's, (Entity, &'static Building), With<ProductionQueue>>,
     pub(crate) stockpiles: Res<'w, Stockpiles>,
+    pub(crate) teams: Res<'w, PlayerTeams>,
 }
 
 /// Generates `BuildUnit` goals at a 5:1 worker:military ratio per eval tick.
 pub fn generate_production_goals(goals: &mut GlobalGoalManager, params: &ProductionParams) {
-    for (player_id, stockpile) in params.stockpiles.0.iter() {
-        if *player_id < 2 {
-            continue;
-        }
-        push_unit_goals(goals, &params.buildings, *player_id, stockpile.nectar, worker_type_for_player(*player_id));
-    }
-}
-
-fn worker_type_for_player(player_id: u8) -> UnitType {
-    match player_id {
-        2 => UnitType::HoneyBeeSoldier,
-        _ => UnitType::HoneypotAnt,
+    for (player_id, stockpile) in params.stockpiles.0.iter().filter(|(id, _)| **id >= 2) {
+        let Some(&team) = params.teams.0.get(player_id) else { continue };
+        push_unit_goals(goals, &params.buildings, *player_id, stockpile.nectar, team);
     }
 }
 
@@ -39,12 +31,12 @@ fn push_unit_goals(
     buildings: &Query<(Entity, &Building), With<ProductionQueue>>,
     player_id: u8,
     available_nectar: f32,
-    worker_type: UnitType,
+    team: Team,
 ) {
     let mut budget = available_nectar;
 
     // Military executes first (higher priority), so deduct it from budget first.
-    let mut roster = military_roster_for_player(player_id);
+    let mut roster: Vec<UnitType> = team.military().collect();
     roster.shuffle(&mut rand::thread_rng());
     for unit_type in roster {
         let cost = unit_type.build_cost_nectar();
@@ -56,6 +48,7 @@ fn push_unit_goals(
     }
 
     // Workers get whatever budget remains.
+    let Some(worker_type) = team.workers().choose(&mut rand::thread_rng()) else { return };
     let worker_cost = worker_type.build_cost_nectar();
     if let Some(entity) = find_building(buildings, player_id, worker_type.required_building()) {
         let affordable = ((budget / worker_cost) as u32).min(WORKERS_PER_EVAL);
@@ -78,9 +71,4 @@ fn find_building(
         .iter()
         .find(|(_, b)| b.player_id == player_id && b.is_complete && b.building_type == building_type)
         .map(|(e, _)| e)
-}
-
-/// Player 2 fields the flying species, everyone else the ground ones.
-fn military_roster_for_player(player_id: u8) -> Vec<UnitType> {
-    UnitType::ALL.iter().copied().filter(|unit| !unit.is_worker() && unit.is_flyer() == (player_id == 2)).collect()
 }

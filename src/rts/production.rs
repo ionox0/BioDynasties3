@@ -16,6 +16,7 @@ use rand::Rng;
 use crate::core::components::*;
 use crate::entities::entity_factory::EntityFactory;
 use crate::rts::movement::events::MovementTargetEvent;
+use crate::rts::teams::TeamSelectedEvent;
 use crate::world::building_grid::BuildingGrid;
 use crate::world::static_terrain::StaticTerrainHeights;
 
@@ -35,7 +36,7 @@ impl Plugin for ProductionPlugin {
         app.add_event::<QueueProductionEvent>()
             .add_systems(
                 Update,
-                (apply_production_queue_events, production_queue_system).chain(),
+                (apply_production_queue_events, convert_queues_to_new_team, production_queue_system).chain(),
             );
     }
 }
@@ -55,6 +56,17 @@ fn apply_production_queue_events(
     for ev in events.read() {
         let Ok(mut queue) = queues.get_mut(ev.building) else { continue };
         queue.queued.push(ev.unit_type);
+    }
+}
+
+/// Replaces queued units with the new team's equivalents when a player switches team.
+fn convert_queues_to_new_team(mut events: EventReader<TeamSelectedEvent>, mut queues: Query<(&Building, &mut ProductionQueue)>) {
+    for ev in events.read() {
+        for (_, mut queue) in queues.iter_mut().filter(|(building, _)| building.player_id == ev.player_id) {
+            for unit_type in queue.queued.iter_mut().filter(|unit_type| !ev.team.units().contains(unit_type)) {
+                *unit_type = ev.team.counterpart(*unit_type);
+            }
+        }
     }
 }
 

@@ -7,6 +7,7 @@ pub mod movement;
 pub mod production;
 pub mod resource;
 pub mod selection;
+pub mod teams;
 
 pub use combat::CombatPlugin;
 pub use construction::ConstructionPlugin;
@@ -17,3 +18,4 @@ pub use movement::unit_commands::UnitCommandsPlugin;
 pub use production::ProductionPlugin;
 pub use resource::ResourceStatePlugin;
 pub use selection::SelectionPlugin;
+pub use teams::TeamsPlugin;

@@ -2,7 +2,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use crate::core::components::*;
 use crate::core::constants::{camera, movement};
-use crate::core::resources::{Stockpile, Stockpiles};
+use crate::core::resources::{PlayerTeams, Stockpile, Stockpiles};
 use crate::entities::entity_factory::EntityFactory;
 use crate::entities::prop_factory::{PropFactory, PropType};
 use crate::world::static_terrain::{StaticTerrainHeights, ROCKY_TERRAIN_HEIGHT_THRESHOLD};
@@ -21,37 +21,34 @@ pub struct ScenePlugin;
 
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (setup_scene, spawn_player_base, spawn_ai_base_se, spawn_ai_base_ne, scatter_map_resources, scatter_map_props))
+        app.add_systems(Startup, (setup_scene, spawn_bases, scatter_map_resources, scatter_map_props))
             .add_systems(Update, handle_rts_camera_input);
     }
 }
 
-/// Spawns player 1's Queen building and three worker ants at the west edge.
-fn spawn_player_base(
+/// Spawns every player's Queen and three of their team's workers, on the side facing the map centre.
+fn spawn_bases(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     mut stockpiles: ResMut<Stockpiles>,
     terrain: Res<StaticTerrainHeights>,
+    teams: Res<PlayerTeams>,
 ) {
-    // TESTING: extra nectar for building and producing gatherers.
-    *stockpiles.get_or_insert_mut(1) = Stockpile { nectar: 5000.0, ..Stockpile::starting() };
+    for (player_id, spawn) in [(1, PLAYER_SPAWN), (2, AI_SPAWN_SE), (3, AI_SPAWN_NE)] {
+        let Some(team) = teams.0.get(&player_id) else { continue };
+        *stockpiles.get_or_insert_mut(player_id) = Stockpile::starting();
 
-    let passable = terrain.find_passable_near(Vec2::new(PLAYER_SPAWN.x, PLAYER_SPAWN.z));
-    let ground_y = terrain.get_height(passable.x, passable.y);
-    let base_pos = Vec3::new(passable.x, ground_y, passable.y);
+        let passable = terrain.find_passable_near(spawn.xz());
+        let base_pos = Vec3::new(passable.x, terrain.get_height(passable.x, passable.y), passable.y);
+        EntityFactory::spawn_building(&mut commands, &asset_server, BuildingType::Queen, base_pos, player_id);
 
-    EntityFactory::spawn_building(&mut commands, &asset_server, BuildingType::Queen, base_pos, 1);
-
-    let worker_offsets = [
-        Vec3::new(60.0, 1.0, 0.0),
-        Vec3::new(60.0, 1.0, 40.0),
-        Vec3::new(100.0, 1.0, 0.0),
-    ];
-    for offset in worker_offsets {
-        let wp = base_pos + offset;
-        let wy = terrain.get_height(wp.x, wp.z) + 1.0;
-        EntityFactory::spawn_unit(&mut commands, &asset_server, UnitType::LeafcutterAntMajor, Vec3::new(wp.x, wy, wp.z), 1);
+        for (offset, worker) in [(60.0, 0.0), (60.0, 40.0), (100.0, 0.0)].into_iter().zip(team.workers().cycle()) {
+            let (x, z) = (base_pos.x - spawn.x.signum() * offset.0, base_pos.z + offset.1);
+            EntityFactory::spawn_unit(&mut commands, &asset_server, worker, Vec3::new(x, terrain.get_height(x, z) + 1.0, z), player_id);
+        }
     }
+    // TESTING: extra nectar for building and producing gatherers.
+    stockpiles.get_or_insert_mut(1).nectar = 5000.0;
 }
 
 /// Scatters 50 resource sources across the map using a deterministic LCG.
@@ -70,43 +67,6 @@ fn scatter_map_resources(
             CollisionRadius { radius: 8.0 },
         ));
     }
-}
-
-struct AiBaseConfig {
-    player_id: u8,
-    spawn: Vec3,
-    worker_type: UnitType,
-}
-
-fn do_spawn_ai_base(commands: &mut Commands, asset_server: &AssetServer, stockpiles: &mut Stockpiles, terrain: &StaticTerrainHeights, cfg: AiBaseConfig) {
-    *stockpiles.get_or_insert_mut(cfg.player_id) = Stockpile::starting();
-
-    let passable = terrain.find_passable_near(Vec2::new(cfg.spawn.x, cfg.spawn.z));
-    let ground_y = terrain.get_height(passable.x, passable.y);
-    let base_pos = Vec3::new(passable.x, ground_y, passable.y);
-
-    EntityFactory::spawn_building(commands, asset_server, BuildingType::Queen, base_pos, cfg.player_id);
-
-    let worker_offsets = [
-        Vec3::new(-30.0, 0.0, 0.0),
-        Vec3::new(-30.0, 0.0, 40.0),
-        Vec3::new(-70.0, 0.0, 0.0),
-    ];
-    for offset in worker_offsets {
-        let wp = base_pos + offset;
-        let worker_pos = Vec3::new(wp.x, terrain.get_height(wp.x, wp.z) + 1.0, wp.z);
-        EntityFactory::spawn_unit(commands, asset_server, cfg.worker_type, worker_pos, cfg.player_id);
-    }
-}
-
-/// Spawns AI player 2's base at the south-east corner.
-fn spawn_ai_base_se(mut commands: Commands, asset_server: Res<AssetServer>, mut stockpiles: ResMut<Stockpiles>, terrain: Res<StaticTerrainHeights>) {
-    do_spawn_ai_base(&mut commands, &asset_server, &mut stockpiles, &terrain, AiBaseConfig { player_id: 2, spawn: AI_SPAWN_SE, worker_type: UnitType::HoneyBeeSoldier });
-}
-
-/// Spawns AI player 3's base at the north-east corner.
-fn spawn_ai_base_ne(mut commands: Commands, asset_server: Res<AssetServer>, mut stockpiles: ResMut<Stockpiles>, terrain: Res<StaticTerrainHeights>) {
-    do_spawn_ai_base(&mut commands, &asset_server, &mut stockpiles, &terrain, AiBaseConfig { player_id: 3, spawn: AI_SPAWN_NE, worker_type: UnitType::HoneypotAnt });
 }
 
 // ─── Resource scatter helpers ────────────────────────────────────────────────

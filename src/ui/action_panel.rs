@@ -8,6 +8,7 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use crate::core::components::{Building, BuildingType, ProductionQueue, Selectable, UnitType};
+use crate::core::resources::PlayerTeams;
 use crate::rts::production::QueueProductionEvent;
 use crate::ui::placement::StartPlacementEvent;
 
@@ -247,21 +248,23 @@ fn handle_build_buttons(
     }
 }
 
-/// Rebuilds unit buttons whenever any building's selection state changes.
+/// Rebuilds unit buttons whenever any building's selection state, or a team, changes.
 fn update_units_section(
     mut commands: Commands,
     section: ActionPanelSections,
     changed: ChangedSelectionBuildings,
     all_buildings: AllBuildings,
+    teams: Res<PlayerTeams>,
 ) {
-    if changed.query.is_empty() { return; }
+    if changed.query.is_empty() && !teams.is_changed() { return; }
     let Ok(section_entity) = section.query.get_single() else { return };
     commands.entity(section_entity).despawn_descendants();
     let Some((building_entity, building, _)) = all_buildings.query.iter().find(|(_, _, sel)| sel.is_selected) else {
         return;
     };
+    let Some(team) = teams.0.get(&building.player_id) else { return };
     commands.entity(section_entity).with_children(|parent| {
-        for unit_type in UnitType::ALL.iter().copied().filter(|unit| unit.required_building() == building.building_type) {
+        for unit_type in team.units().iter().copied().filter(|unit| unit.required_building() == building.building_type) {
             spawn_unit_button(parent, building_entity, unit_type);
         }
     });

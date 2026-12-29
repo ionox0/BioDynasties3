@@ -1,5 +1,4 @@
 use bevy::prelude::*;
-use serde::{Deserialize, Serialize};
 use super::types::UnitType;
 
 /// Authoritative top-level activity state. Each owning system writes only its variants.
@@ -28,20 +27,6 @@ pub enum UnitState {
 pub struct RTSUnit {
     pub player_id: u8,
     pub unit_type: Option<UnitType>,
-}
-
-/// Team identifier for AI-controlled players.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum TeamType {
-    Ai,
-}
-
-/// Component to track which team a player belongs to.
-// Owned by: spawn systems (AI setup)
-#[derive(Component, Debug, Clone)]
-pub struct PlayerTeam {
-    pub team_type: TeamType,
-    pub player_id: u8,
 }
 
 /// Marker for non-interactive decoration entities.

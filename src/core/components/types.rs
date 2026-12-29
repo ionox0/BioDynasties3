@@ -1,3 +1,4 @@
+use rand::seq::IteratorRandom;
 use serde::{Deserialize, Serialize};
 use crate::core::unit_stats::UnitRole;
 
@@ -15,81 +16,118 @@ pub enum Habitat {
     Air,
 }
 
-/// Declares `UnitType` from one line per species: `Variant: "Display Name", Habitat, Role;`.
-/// The model file is the display name in snake case, plus `_v2.glb`.
-macro_rules! unit_types {
-    ($($variant:ident: $name:literal, $habitat:ident, $role:ident;)*) => {
+/// Declares every team and its species: `Team, Habitat { Variant: "Display Name", Role; }`.
+/// The model file is the display name in snake case, plus `_v2.glb`. Each team needs an `Economic` species to gather.
+macro_rules! teams {
+    ($($team:ident, $habitat:ident { $($variant:ident: $name:literal, $role:ident;)* })*) => {
+        /// A playable group of species. Only that team fields them.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Team {
+            $($team,)*
+        }
+
+        impl Team {
+            pub const ALL: &[Team] = &[$(Team::$team,)*];
+
+            pub fn units(&self) -> &'static [UnitType] {
+                match self { $(Team::$team => &[$(UnitType::$variant,)*],)* }
+            }
+        }
+
         #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
         pub enum UnitType {
-            $($variant,)*
+            $($($variant,)*)*
         }
 
         impl UnitType {
-            pub const ALL: &[UnitType] = &[$(UnitType::$variant,)*];
-
             pub fn display_name(&self) -> &'static str {
-                match self { $(UnitType::$variant => $name,)* }
+                match self { $($(UnitType::$variant => $name,)*)* }
             }
 
             pub fn habitat(&self) -> Habitat {
-                match self { $(UnitType::$variant => Habitat::$habitat,)* }
+                match self { $($(UnitType::$variant)|* => Habitat::$habitat,)* }
             }
 
             pub fn role(&self) -> UnitRole {
-                match self { $(UnitType::$variant => UnitRole::$role,)* }
+                match self { $($(UnitType::$variant => UnitRole::$role,)*)* }
             }
         }
     };
 }
 
-unit_types! {
-    ArmyAntSoldier: "Army Ant Soldier", Ground, Dps;
-    BulletAnt: "Bullet Ant", Ground, Elite;
-    HoneypotAnt: "Honeypot Ant", Ground, Economic;
-    LeafcutterAntMajor: "Leafcutter Ant Major", Ground, Economic;
-    TrapJawAnt: "Trap Jaw Ant", Ground, Dps;
+teams! {
+    Ants, Ground {
+        ArmyAntSoldier: "Army Ant Soldier", Dps;
+        BulletAnt: "Bullet Ant", Elite;
+        HoneypotAnt: "Honeypot Ant", Economic;
+        LeafcutterAntMajor: "Leafcutter Ant Major", Economic;
+        TrapJawAnt: "Trap Jaw Ant", Dps;
+    }
+    Bees, Air {
+        AsianGiantHornet: "Asian Giant Hornet", Elite;
+        BlueCarpenterBee: "Blue Carpenter Bee", Economic;
+        HoneyBeeSoldier: "Honey Bee Soldier", Economic;
+        PotterWasp: "Potter Wasp", Scout;
+        TarantulaHawkWasp: "Tarantula Hawk Wasp", Dps;
+    }
+    Flies, Air {
+        DeerBotfly: "Deer Botfly", Scout;
+        GreenBottleFly: "Green Bottle Fly", Scout;
+        HorseFly: "Horse Fly", Dps;
+        Hoverfly: "Hoverfly", Economic;
+        RobberFly: "Robber Fly", Dps;
+    }
+    Dragonflies, Air {
+        CommonWhitetail: "Common Whitetail", Scout;
+        EbonyJewelwing: "Ebony Jewelwing", Scout;
+        EmperorDragonfly: "Emperor Dragonfly", Elite;
+        GlobeSkimmer: "Globe Skimmer", Economic;
+        GoldenRingedDragonfly: "Golden Ringed Dragonfly", Dps;
+    }
+    Mantises, Ground {
+        DeadLeafMantis: "Dead Leaf Mantis", Dps;
+        GiantAsianShieldMantis: "Giant Asian Shield Mantis", Tank;
+        OrchidMantis: "Orchid Mantis", Economic;
+        PrayingMantisStriker: "Praying Mantis Striker", Elite;
+        SpinyFlowerMantis: "Spiny Flower Mantis", Dps;
+    }
+    Scorpions, Ground {
+        ArizonaBarkScorpion: "Arizona Bark Scorpion", Dps;
+        DeathstalkerScorpion: "Deathstalker Scorpion", Elite;
+        FatTailedScorpion: "Fat Tailed Scorpion", Tank;
+        ScorpionDisruptor: "Scorpion Disruptor", Siege;
+        TaillessWhipScorpion: "Tailless Whip Scorpion", Economic;
+    }
+    Spiders, Ground {
+        GoldenSilkOrbWeaver: "Golden Silk Orb Weaver", Dps;
+        GoliathBirdeater: "Goliath Birdeater", Elite;
+        PeacockSpider: "Peacock Spider", Economic;
+        SydneyFunnelWeb: "Sydney Funnel Web", Dps;
+        TrapdoorSpider: "Trapdoor Spider", Tank;
+    }
+    Centipedes, Ground {
+        AmazonianGiantCentipede: "Amazonian Giant Centipede", Elite;
+        ChineseRedHeadedCentipede: "Chinese Red Headed Centipede", Dps;
+        FeatherLeggedCentipede: "Feather Legged Centipede", Tank;
+        HouseCentipede: "House Centipede", Economic;
+        StoneCentipede: "Stone Centipede", Tank;
+    }
+}
 
-    AsianGiantHornet: "Asian Giant Hornet", Air, Elite;
-    BlueCarpenterBee: "Blue Carpenter Bee", Air, Economic;
-    HoneyBeeSoldier: "Honey Bee Soldier", Air, Economic;
-    PotterWasp: "Potter Wasp", Air, Scout;
-    TarantulaHawkWasp: "Tarantula Hawk Wasp", Air, Dps;
+impl Team {
+    pub fn workers(&self) -> impl Iterator<Item = UnitType> + Clone {
+        self.units().iter().copied().filter(UnitType::is_worker)
+    }
 
-    DeerBotfly: "Deer Botfly", Air, Scout;
-    GreenBottleFly: "Green Bottle Fly", Air, Scout;
-    HorseFly: "Horse Fly", Air, Dps;
-    Hoverfly: "Hoverfly", Air, Scout;
-    RobberFly: "Robber Fly", Air, Dps;
+    pub fn military(&self) -> impl Iterator<Item = UnitType> {
+        self.units().iter().copied().filter(|unit| !unit.is_worker())
+    }
 
-    CommonWhitetail: "Common Whitetail", Air, Scout;
-    EbonyJewelwing: "Ebony Jewelwing", Air, Scout;
-    EmperorDragonfly: "Emperor Dragonfly", Air, Elite;
-    GlobeSkimmer: "Globe Skimmer", Air, Scout;
-    GoldenRingedDragonfly: "Golden Ringed Dragonfly", Air, Dps;
-
-    DeadLeafMantis: "Dead Leaf Mantis", Ground, Dps;
-    GiantAsianShieldMantis: "Giant Asian Shield Mantis", Ground, Tank;
-    OrchidMantis: "Orchid Mantis", Ground, Dps;
-    PrayingMantisStriker: "Praying Mantis Striker", Ground, Elite;
-    SpinyFlowerMantis: "Spiny Flower Mantis", Ground, Dps;
-
-    ArizonaBarkScorpion: "Arizona Bark Scorpion", Ground, Dps;
-    DeathstalkerScorpion: "Deathstalker Scorpion", Ground, Elite;
-    FatTailedScorpion: "Fat Tailed Scorpion", Ground, Tank;
-    ScorpionDisruptor: "Scorpion Disruptor", Ground, Siege;
-    TaillessWhipScorpion: "Tailless Whip Scorpion", Ground, Scout;
-
-    GoldenSilkOrbWeaver: "Golden Silk Orb Weaver", Ground, Dps;
-    GoliathBirdeater: "Goliath Birdeater", Ground, Elite;
-    PeacockSpider: "Peacock Spider", Ground, Scout;
-    SydneyFunnelWeb: "Sydney Funnel Web", Ground, Dps;
-    TrapdoorSpider: "Trapdoor Spider", Ground, Tank;
-
-    AmazonianGiantCentipede: "Amazonian Giant Centipede", Ground, Elite;
-    ChineseRedHeadedCentipede: "Chinese Red Headed Centipede", Ground, Dps;
-    FeatherLeggedCentipede: "Feather Legged Centipede", Ground, Tank;
-    HouseCentipede: "House Centipede", Ground, Scout;
-    StoneCentipede: "Stone Centipede", Ground, Tank;
+    /// A random species of this team that does the same job as `unit_type`.
+    pub fn counterpart(&self, unit_type: UnitType) -> UnitType {
+        let same_job = self.units().iter().filter(|unit| unit.is_worker() == unit_type.is_worker());
+        same_job.choose(&mut rand::thread_rng()).copied().unwrap_or(unit_type)
+    }
 }
 
 impl BuildingType {

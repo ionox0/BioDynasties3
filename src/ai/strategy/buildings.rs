@@ -5,6 +5,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use rand::Rng;
 use crate::core::components::{Building, BuildingType};
+use crate::core::resources::PlayerTeams;
 use crate::world::building_grid::BuildingGrid;
 use crate::world::static_terrain::StaticTerrainHeights;
 use crate::ai::goals::types::{GlobalGoalManager, UnifiedGoal};
@@ -20,9 +21,10 @@ pub(crate) struct BuildingParams<'w, 's> {
     buildings: Query<'w, 's, (Entity, &'static Building, &'static Transform)>,
     terrain: Res<'w, StaticTerrainHeights>,
     building_grid: Res<'w, BuildingGrid>,
+    teams: Res<'w, PlayerTeams>,
 }
 
-/// Pushes `BuildBuilding` goals for Nursery and WarriorChamber on each eval tick.
+/// Pushes `BuildBuilding` goals for Nursery, and WarriorChamber if the team can use one, on each eval tick.
 /// No existence check — priorities and nectar cost act as the natural rate limiter.
 /// Placement is offset from a randomly chosen existing AI building so the base
 /// can expand outward rather than always clustering around the Queen.
@@ -40,6 +42,9 @@ pub fn generate_building_goals(goals: &mut GlobalGoalManager, params: &BuildingP
             position: placement_near_random(positions, BUILDING_PLACEMENT_RADIUS, &params.terrain, &params.building_grid),
             player_id: *player_id,
         });
+        let has_ground_military = params.teams.0.get(player_id)
+            .is_some_and(|team| team.military().any(|unit| unit.required_building() == BuildingType::WarriorChamber));
+        if !has_ground_military { continue }
         goals.push(WARRIOR_CHAMBER_PRIORITY, UnifiedGoal::BuildBuilding {
             building_type: BuildingType::WarriorChamber,
             position: placement_near_random(positions, BUILDING_PLACEMENT_RADIUS, &params.terrain, &params.building_grid),

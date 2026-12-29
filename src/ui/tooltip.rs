@@ -1,4 +1,5 @@
 use crate::core::components::*;
+use crate::core::resources::PlayerTeams;
 use crate::rts::cursor_manager::CursorState;
 use bevy::prelude::*;
 use bevy::ecs::system::SystemParam;
@@ -118,7 +119,7 @@ pub struct UnitDataQueries<'w, 's> {
 pub struct UnitStateQueries<'w, 's> {
     pub unit_state_query: Query<'w, 's, &'static UnitState>,
     pub health_query: Query<'w, 's, &'static RTSHealth>,
-    pub player_teams: Query<'w, 's, &'static PlayerTeam>,
+    pub teams: Res<'w, PlayerTeams>,
 }
 
 /// Parameter group for UI queries to reduce parameter count
@@ -180,12 +181,8 @@ fn unit_display_name(entity: Entity, unit: &RTSUnit, unit_data: &UnitDataQueries
 }
 
 fn player_display_name(unit: &RTSUnit, unit_state: &UnitStateQueries) -> String {
-    if unit.player_id == 1 {
-        return "Player".to_string();
-    }
-    unit_state.player_teams.iter()
-        .find(|team| team.player_id == unit.player_id)
-        .map_or_else(|| format!("AI Player {}", unit.player_id), |team| format!("{:?}", team.team_type))
+    let player = if unit.player_id == 1 { "Player".to_string() } else { format!("AI Player {}", unit.player_id) };
+    unit_state.teams.0.get(&unit.player_id).map_or(player.clone(), |team| format!("{player}, {team:?}"))
 }
 
 /// System to update tooltip content and position
