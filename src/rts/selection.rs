@@ -477,7 +477,7 @@ pub fn selection_indicator_system(
                 commands.entity(indicator_entity).despawn();
             }
         } else {
-            commands.entity(indicator_entity).despawn();
+            commands.entity(indicator_entity).despawn_recursive();
         }
     }
 }

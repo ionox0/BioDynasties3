@@ -37,6 +37,7 @@ impl Plugin for AnimationPlugin {
                 setup_glb_animations,
                 animation_state_manager,
                 update_animations,
+                sync_walk_speed,
                 find_animation_players,
             )
                 .chain(),
@@ -68,38 +69,30 @@ pub struct AnimationStateChangeEvent {
     pub new_state: AnimationState,
 }
 
-/// Grouped read-only queries for animation state derivation.
 #[derive(SystemParam)]
-pub(crate) struct AnimStateParams<'w, 's> {
-    unit_state: Query<'w, 's, &'static UnitState>,
-    health: Query<'w, 's, &'static RTSHealth>,
+pub(crate) struct AnimatedUnits<'w, 's> {
+    query: Query<'w, 's, (Entity, &'static UnitAnimationController, Option<&'static Movement>, Option<&'static UnitState>)>,
 }
 
 /// Derives animation state from specialized state components each frame.
 /// Priority: Death > InCombat > Gathering > Velocity-based.
 pub fn animation_state_manager(
-    units: Query<(Entity, &UnitAnimationController, &Movement)>,
-    state: AnimStateParams,
+    units: AnimatedUnits,
     mut events: EventWriter<AnimationStateChangeEvent>,
 ) {
-    for (entity, controller, movement) in units.iter() {
-        let new_state = derive_animation_state(entity, movement, &state);
+    for (entity, controller, movement, state) in units.query.iter() {
+        let new_state = derive_animation_state(movement, state);
         if controller.current_state != new_state {
             events.send(AnimationStateChangeEvent { entity, new_state });
         }
     }
 }
 
-fn derive_animation_state(
-    entity: Entity,
-    movement: &Movement,
-    state: &AnimStateParams,
-) -> AnimationState {
-    if state.health.get(entity).is_ok_and(|h| h.current <= 0.0) {
-        return AnimationState::Death;
-    }
+fn derive_animation_state(movement: Option<&Movement>, state: Option<&UnitState>) -> AnimationState {
+    // Only corpses can't move.
+    let Some(movement) = movement else { return AnimationState::Death };
 
-    if let Ok(us) = state.unit_state.get(entity) {
+    if let Some(us) = state {
         match us {
             UnitState::InCombat => return AnimationState::Attacking,
             UnitState::Gathering => return AnimationState::Gathering,
@@ -142,7 +135,7 @@ fn clip_index(state: &AnimationState) -> usize {
 /// Records each unit's new animation state and plays the matching clip.
 pub fn update_animations(
     mut animation_events: EventReader<AnimationStateChangeEvent>,
-    mut controllers: Query<(&mut UnitAnimationController, &RTSUnit)>,
+    mut controllers: Query<(&mut UnitAnimationController, Option<&RTSUnit>)>,
     mut animation_players: Query<&mut AnimationPlayer>,
 ) {
     for event in animation_events.read() {
@@ -150,7 +143,33 @@ pub fn update_animations(
         controller.current_state = event.new_state.clone();
         let Some(&node) = controller.clip_nodes.get(clip_index(&event.new_state)) else { continue };
         let Some(Ok(mut player)) = controller.animation_player.map(|player| animation_players.get_mut(player)) else { continue };
-        play_with_speed(&mut player, node, rts_unit.unit_type.as_ref());
+        if event.new_state == AnimationState::Death {
+            player.stop_all().play(node); // Plays once and holds the final pose.
+            continue;
+        }
+        play_with_speed(&mut player, node, rts_unit.and_then(|unit| unit.unit_type.as_ref()));
+    }
+}
+
+/// Ground the walk clips cover per second at normal playback, in model units.
+const WALK_CLIP_SPEED: f32 = 0.55;
+/// Fastest walk playback (10 strides per second); beyond this, legs strobe at 60 fps.
+const MAX_WALK_PLAYBACK: f32 = 8.0;
+
+#[derive(SystemParam)]
+pub(crate) struct Walkers<'w, 's> {
+    query: Query<'w, 's, (&'static UnitAnimationController, &'static Movement, &'static Transform, &'static RTSUnit)>,
+}
+
+/// Matches ground units' leg speed to how fast they are actually moving. Flyers keep their own wingbeat.
+pub(crate) fn sync_walk_speed(walkers: Walkers, mut players: Query<&mut AnimationPlayer>) {
+    for (controller, movement, transform, unit) in &walkers.query {
+        if unit.unit_type.is_none_or(|unit_type| unit_type.is_flyer()) { continue }
+        let Some(&walk) = controller.clip_nodes.get(clip_index(&AnimationState::Walking)) else { continue };
+        let Some(Ok(mut player)) = controller.animation_player.map(|player| players.get_mut(player)) else { continue };
+        let Some(active) = player.animation_mut(walk) else { continue };
+        let playback = movement.current_velocity.length() / (WALK_CLIP_SPEED * transform.scale.x);
+        active.set_speed(playback.min(MAX_WALK_PLAYBACK));
     }
 }
 

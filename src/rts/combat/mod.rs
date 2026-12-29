@@ -33,7 +33,7 @@
 //! combat_execution_system  (attack + MovementTargetEvent / StopMovementEvent)
 //! damage_resolution_system (DamageEvent → RTSHealth, DeathEvent)
 //! health_regen_system
-//! death_system             (DeathEvent → despawn, clear targets)
+//! death_system             (DeathEvent → corpse or despawn, clear targets)
 //! ```
 
 pub mod events;
@@ -44,6 +44,7 @@ use crate::core::components::*;
 use crate::core::GameSet;
 use crate::core::proximity_grid::ProximityGrid;
 use crate::rts::movement::events::{MovementTargetEvent, StopMovementEvent};
+use crate::rts::resource::GatheringState;
 use self::events::{CombatStopEvent, CombatTargetEvent, DamageEvent, DeathEvent};
 
 #[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
@@ -98,6 +99,18 @@ pub(crate) struct MilitaryUnits<'w, 's> {
     query: Query<'w, 's, Entity, Military>,
 }
 
+/// Units that leave a corpse (buildings don't).
+#[derive(SystemParam)]
+pub(crate) struct MortalUnits<'w, 's> {
+    query: Query<'w, 's, &'static RTSHealth, (With<RTSUnit>, Without<Building>)>,
+}
+
+/// Everything that makes a unit act alive. Removed on death, leaving just the model.
+type LivingComponents = (
+    RTSUnit, Position, Movement, Route, Climbing, ProximityCellTracker, Selectable,
+    RTSHealth, Combat, CombatState, UnitState, ResourceGatherer, GatheringState,
+);
+
 /// Units that just gained a `Combat` component.
 #[derive(SystemParam)]
 pub(crate) struct NewFighters<'w, 's> {
@@ -120,6 +133,8 @@ mod cc {
     pub const TARGET_POSITION_RATIO: f32 = 0.7;
     pub const GRID_CELL_SIZE: f32 = 150.0;
     pub const VISION_RANGE: f32 = 120.0;
+    /// Chitin in a corpse per point of the unit's max health.
+    pub const CHITIN_PER_HEALTH: f32 = 0.25;
 }
 
 // ─── Spatial target grid ─────────────────────────────────────────────────────
@@ -360,11 +375,12 @@ fn health_regen_system(
     }
 }
 
-/// Clears dead entities as combat targets and despawns them.
+/// Clears dead entities as combat targets. Units become corpses holding chitin; buildings despawn.
 fn death_system(
     mut commands: Commands,
     mut death_events: EventReader<DeathEvent>,
     mut combat_q: Query<&mut Combat>,
+    units: MortalUnits,
 ) {
     for ev in death_events.read() {
         for mut combat in combat_q.iter_mut() {
@@ -373,9 +389,15 @@ fn death_system(
                 combat.is_attacking = false;
             }
         }
-        if let Some(ec) = commands.get_entity(ev.entity) {
+        let Some(mut ec) = commands.get_entity(ev.entity) else { continue };
+        let Ok(health) = units.query.get(ev.entity) else {
             ec.despawn_recursive();
-        }
+            continue;
+        };
+        ec.remove::<LivingComponents>().insert(ResourceSource {
+            resource_type: ResourceType::Chitin,
+            amount: health.max * cc::CHITIN_PER_HEALTH,
+        });
     }
 }
 

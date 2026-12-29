@@ -33,7 +33,8 @@ fn spawn_player_base(
     mut stockpiles: ResMut<Stockpiles>,
     terrain: Res<StaticTerrainHeights>,
 ) {
-    *stockpiles.get_or_insert_mut(1) = Stockpile::starting();
+    // TESTING: extra nectar for building and producing gatherers.
+    *stockpiles.get_or_insert_mut(1) = Stockpile { nectar: 5000.0, ..Stockpile::starting() };
 
     let passable = terrain.find_passable_near(Vec2::new(PLAYER_SPAWN.x, PLAYER_SPAWN.z));
     let ground_y = terrain.get_height(passable.x, passable.y);

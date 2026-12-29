@@ -111,6 +111,9 @@ pub fn resource_state_system(
         let Ok(mut gatherer) = gatherers.get_mut(event.gatherer) else {
             continue;
         };
+        if gatherer.resource_type.as_ref() != Some(&event.resource_type) {
+            gatherer.carried_amount = 0.0; // Switching resource drops the old cargo.
+        }
         gatherer.target_resource = Some(event.target_resource);
         gatherer.resource_type = Some(event.resource_type.clone());
     }

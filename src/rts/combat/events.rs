@@ -16,7 +16,7 @@ pub struct DamageEvent {
 }
 
 /// Fired by `damage_resolution_system` when a unit's health reaches zero.
-/// Consumed by `death_system` (clear targets, despawn).
+/// Consumed by `death_system` (clear targets, leave corpse or despawn).
 #[derive(Event, Debug, Clone)]
 pub struct DeathEvent {
     pub entity: Entity,

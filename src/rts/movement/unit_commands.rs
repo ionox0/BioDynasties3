@@ -74,13 +74,8 @@ fn right_click_command(
     };
 
     let resource_click = closest_resource(&targets.resources, ground_pos);
-    let destination = resource_click
-        .as_ref()
-        .map(|(_, pos, _)| *pos)
-        .unwrap_or_else(|| {
-            let open = terrain.find_passable_near(ground_pos.xz());
-            Vec3::new(open.x, 0.0, open.y)
-        });
+    let open = terrain.find_passable_near(ground_pos.xz());
+    let ground_destination = Vec3::new(open.x, 0.0, open.y);
 
     let selected: Vec<(Entity, bool, bool)> = targets.selectables.iter()
         .filter(|(_, sel, _, _)| sel.is_selected)
@@ -96,6 +91,11 @@ fn right_click_command(
         if has_combat {
             targets.combat_stop_events.send(CombatStopEvent { entity });
         }
+        // Only gatherers snap to resources, so corpses don't hijack army move orders.
+        let destination = resource_click
+            .as_ref()
+            .filter(|_| has_gatherer)
+            .map_or(ground_destination, |(_, pos, _)| *pos);
         targets.move_events.send(MovementTargetEvent::new(entity, destination));
     }
 }
