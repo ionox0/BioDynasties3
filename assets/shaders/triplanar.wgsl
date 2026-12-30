@@ -1,31 +1,58 @@
-#import bevy_pbr::forward_io::VertexOutput
+#import bevy_pbr::{
+    forward_io::VertexOutput,
+    mesh_view_bindings::{fog, lights, view},
+    pbr_functions::apply_fog,
+    shadows::fetch_directional_shadow,
+}
 
-@group(2) @binding(0) var rocky_texture: texture_2d<f32>;
-@group(2) @binding(1) var rocky_sampler: sampler;
-@group(2) @binding(2) var rocky_texture_02: texture_2d<f32>;
-@group(2) @binding(3) var rocky_sampler_02: sampler;
-@group(2) @binding(4) var<uniform> light_direction: vec3<f32>;
+// Highland, lowland, lowland patches, and steep highland slopes.
+@group(2) @binding(0) var high_texture: texture_2d<f32>;
+@group(2) @binding(1) var ground_sampler: sampler;
+@group(2) @binding(2) var low_texture: texture_2d<f32>;
+@group(2) @binding(3) var patch_texture: texture_2d<f32>;
+@group(2) @binding(4) var cliff_texture: texture_2d<f32>;
 
 fn hash22(p: vec2<f32>) -> vec2<f32> {
     let q = vec2<f32>(dot(p, vec2<f32>(127.1, 311.7)), dot(p, vec2<f32>(269.5, 183.3)));
     return fract(sin(q) * 43758.5453);
 }
 
+// Smooth random values in [0, 1], one bump per unit of `p`.
+fn value_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let bottom = mix(hash22(cell).x, hash22(cell + vec2<f32>(1.0, 0.0)).x, u.x);
+    let top = mix(hash22(cell + vec2<f32>(0.0, 1.0)).x, hash22(cell + vec2<f32>(1.0, 1.0)).x, u.x);
+    return mix(bottom, top, u.y);
+}
+
+// Large blobs with ragged edges, in [0, 1].
+fn layered_noise(p: vec2<f32>) -> f32 {
+    return value_noise(p) * 0.6 + value_noise(p * 2.7 + 17.0) * 0.27 + value_noise(p * 9.1 + 43.0) * 0.13;
+}
+
+// A point on one projection plane, with its screen-space derivatives.
+struct Plane {
+    uv: vec2<f32>,
+    dx: vec2<f32>,
+    dy: vec2<f32>,
+}
+
 // Sample with a random rotation and offset chosen per hex cell, so no two cells repeat.
-fn sample_cell(texture: texture_2d<f32>, tex_sampler: sampler, uv: vec2<f32>, cell: vec2<f32>) -> vec4<f32> {
+fn sample_cell(texture: texture_2d<f32>, plane: Plane, cell: vec2<f32>) -> vec3<f32> {
     let h = hash22(cell);
     let angle = h.x * 6.2831853;
     let rotation = mat2x2<f32>(vec2<f32>(cos(angle), sin(angle)), vec2<f32>(-sin(angle), cos(angle)));
-    let p = rotation * uv + h * 10.0;
     // Bevy samplers clamp by default, so wrap manually; unwrapped derivatives keep mip selection seamless.
-    return textureSampleGrad(texture, tex_sampler, fract(p), dpdx(p), dpdy(p));
+    return textureSampleGrad(texture, ground_sampler, fract(rotation * plane.uv + h * 10.0), rotation * plane.dx, rotation * plane.dy).rgb;
 }
 
 // Hex tiling (Heitz & Neyret / Mikkelsen): blend three randomised samples from the
 // surrounding triangle-grid vertices to hide seams and repetition.
-fn sample_tiled(texture: texture_2d<f32>, tex_sampler: sampler, uv: vec2<f32>) -> vec4<f32> {
+fn sample_tiled(texture: texture_2d<f32>, plane: Plane) -> vec3<f32> {
     let hex_cells_per_tile = 2.0;
-    let skewed = mat2x2<f32>(vec2<f32>(1.0, 0.0), vec2<f32>(-0.57735027, 1.15470054)) * (uv * hex_cells_per_tile * 1.7320508);
+    let skewed = mat2x2<f32>(vec2<f32>(1.0, 0.0), vec2<f32>(-0.57735027, 1.15470054)) * (plane.uv * hex_cells_per_tile * 1.7320508);
     let base = floor(skewed);
     let f = fract(skewed);
     let z = 1.0 - f.x - f.y;
@@ -42,84 +69,74 @@ fn sample_tiled(texture: texture_2d<f32>, tex_sampler: sampler, uv: vec2<f32>) -
     // Sharpen weights so blends stay crisp instead of washing out contrast.
     let sharpened = pow(weights, vec3<f32>(3.0));
     let w = sharpened / (sharpened.x + sharpened.y + sharpened.z);
-    return sample_cell(texture, tex_sampler, uv, v1) * w.x
-         + sample_cell(texture, tex_sampler, uv, v2) * w.y
-         + sample_cell(texture, tex_sampler, uv, v3) * w.z;
+    return sample_cell(texture, plane, v1) * w.x
+         + sample_cell(texture, plane, v2) * w.y
+         + sample_cell(texture, plane, v3) * w.z;
 }
 
-// Sample triplanar textures for a given texture and return blended result
-fn sample_triplanar_texture(
-    texture: texture_2d<f32>,
-    tex_sampler: sampler,
-    uv_xy: vec2<f32>,
-    uv_xz: vec2<f32>,
-    uv_yz: vec2<f32>,
-    triplanar_weights: vec3<f32>
-) -> vec4<f32> {
-    let sample_xy = sample_tiled(texture, tex_sampler, uv_xy);
-    let sample_xz = sample_tiled(texture, tex_sampler, uv_xz);
-    let sample_yz = sample_tiled(texture, tex_sampler, uv_yz);
+// Project the texture along each axis and blend by how much the surface faces it.
+fn sample_triplanar(texture: texture_2d<f32>, pos: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, weights: vec3<f32>) -> vec3<f32> {
+    return sample_tiled(texture, Plane(pos.yz, dx.yz, dy.yz)) * weights.x
+         + sample_tiled(texture, Plane(pos.xz, dx.xz, dy.xz)) * weights.y
+         + sample_tiled(texture, Plane(pos.xy, dx.xy, dy.xy)) * weights.z;
+}
 
-    return sample_yz * triplanar_weights.x +    // X-facing surfaces use YZ projection
-           sample_xz * triplanar_weights.y +    // Y-facing surfaces use XZ projection
-           sample_xy * triplanar_weights.z;     // Z-facing surfaces use XY projection
+// Only layers that show here are sampled, so extra textures cost little.
+fn ground_color(world_pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let pos = world_pos * 0.01; // Texture tiles per world unit
+    let dx = dpdx(pos);
+    let dy = dpdy(pos);
+    let facing = abs(normal);
+    let weights = facing / (facing.x + facing.y + facing.z);
+
+    // Hills above 36 block movement, so they always look different from the lowland.
+    let highness = smoothstep(20.0, 36.0, world_pos.y);
+    var color = vec3<f32>(0.0);
+    if highness < 1.0 {
+        let patchiness = smoothstep(0.52, 0.6, layered_noise(world_pos.xz / 380.0));
+        var low = vec3<f32>(0.0);
+        if patchiness < 1.0 { low += sample_triplanar(low_texture, pos, dx, dy, weights) * (1.0 - patchiness); }
+        if patchiness > 0.0 { low += sample_triplanar(patch_texture, pos, dx, dy, weights) * patchiness; }
+        color += low * (1.0 - highness);
+    }
+    if highness > 0.0 {
+        let steepness = smoothstep(0.88, 0.78, normal.y);
+        var high = vec3<f32>(0.0);
+        if steepness < 1.0 { high += sample_triplanar(high_texture, pos, dx, dy, weights) * (1.0 - steepness); }
+        if steepness > 0.0 { high += sample_triplanar(cliff_texture, pos, dx, dy, weights) * steepness; }
+        color += high * highness;
+    }
+
+    // Slow drifts in brightness and warmth keep wide areas from looking uniform.
+    let brightness = mix(0.78, 1.22, layered_noise(world_pos.xz / 900.0 + 91.0));
+    let warmth = (value_noise(world_pos.xz / 700.0 + 37.0) - 0.5) * 0.16;
+    return color * brightness * vec3<f32>(1.0 + warmth, 1.0, 1.0 - warmth);
+}
+
+// A light's colour without its brightness.
+fn tint(color: vec3<f32>) -> vec3<f32> {
+    return color / max(max(color.r, color.g), max(color.b, 0.0001));
 }
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    // TRIPLANAR TERRAIN TEXTURE MAPPING WITH ELEVATION-BASED SHADOW SHADING
-    // Use actual terrain textures with triplanar mapping for realistic terrain rendering
-    
-    let world_pos = in.world_position.xyz;
     let world_normal = normalize(in.world_normal);
-    
-    // Directional light for elevation-based shadow shading
-    // Light direction is now configurable via uniform
-    let normalized_light = normalize(light_direction);
-    
-    // Calculate triplanar texture coordinates with proper scaling
-    let texture_scale = 0.01; // Scale factor for texture tiling
-    let uv_xy = world_pos.xy * texture_scale;
-    let uv_xz = world_pos.xz * texture_scale; 
-    let uv_yz = world_pos.yz * texture_scale;
-    
-    // Calculate triplanar blending weights based on normal
-    let triplanar_weights = abs(world_normal);
-    let triplanar_weights_normalized = triplanar_weights / (triplanar_weights.x + triplanar_weights.y + triplanar_weights.z);
-    
-    // Height-based texture blending
-    let height = world_pos.y;
-    
-    // Sample both terrain textures with triplanar mapping
-    let rocky_color = sample_triplanar_texture(
-        rocky_texture, rocky_sampler, 
-        uv_xy, uv_xz, uv_yz, 
-        triplanar_weights_normalized
-    );
-    
-    let rocky_02_color = sample_triplanar_texture(
-        rocky_texture_02, rocky_sampler_02, 
-        uv_xy, uv_xz, uv_yz, 
-        triplanar_weights_normalized
-    );
-    
-    // Calculate elevation-based shadow shading using surface normal
-    let light_factor = max(0.0, dot(world_normal, -normalized_light));
-    
-    // Create shadow factor: areas facing away from light are darker
-    // Base shadow level (ambient) + diffuse contribution
+
+    // Shadows cast by units, buildings and hills block part of the sun (light 0)
+    let view_z = (view.view_from_world * in.world_position).z;
+    let sunlight = mix(1.0, fetch_directional_shadow(0u, in.world_position, world_normal, view_z), 0.8);
+    let sun = lights.directional_lights[0];
+    let light_factor = max(0.0, dot(world_normal, sun.direction_to_light));
     let ambient_level = 0.2375; // Raised so terrain stays light and units stand out
     let diffuse_strength = 0.775;
-    let shadow_factor = ambient_level + (diffuse_strength * light_factor);
-    
-    // Blend textures based on height (similar to terrain generation logic)
-    // rocky_terrain_02 for lower areas, rocky_terrain for higher areas
-    let height_blend_threshold = 36.0; // Match terrain generation threshold
-    let blend_factor = smoothstep(20.0, height_blend_threshold, height);
-    
+    let shading = tint(lights.ambient_color.rgb) * ambient_level + tint(sun.color.rgb) * diffuse_strength * light_factor * sunlight;
+
     // Lift toward pale tones so dark units contrast against the ground
-    let base_color = mix(mix(rocky_02_color, rocky_color, blend_factor), vec4<f32>(1.0), 0.0375);
-    
-    // Apply elevation-based shadows to final color
-    return vec4<f32>(base_color.rgb * shadow_factor, base_color.a);
+    let base_color = mix(ground_color(in.world_position.xyz, world_normal), vec3<f32>(1.0), 0.0375);
+    let color = vec4<f32>(base_color * shading, 1.0);
+#ifdef DISTANCE_FOG
+    return apply_fog(fog, color, in.world_position.xyz, view.world_position.xyz);
+#else
+    return color;
+#endif
 }
