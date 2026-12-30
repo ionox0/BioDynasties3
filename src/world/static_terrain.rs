@@ -4,6 +4,7 @@
 //! Preloads the entire map at startup for instant camera response and zero lag.
 
 use bevy::ecs::system::SystemParam;
+use bevy::math::Vec3Swizzles;
 use bevy::prelude::*;
 use noise::{NoiseFn, Perlin};
 use rand::random;
@@ -11,13 +12,45 @@ use super::triplanar_mapping::SimpleMaterial;
 use tracing::instrument;
 use crate::levels::Level;
 use crate::core::constants::movement::TERRAIN_SIZE;
+use crate::scene::BASE_SPAWNS;
 
-// Enhanced terrain configuration for dramatic hills and varied landscapes with high granularity
-pub const NOISE_HEIGHT: f32 = 120.0; // Dramatic terrain height variation - 8x increase!
-pub const NOISE_SCALE: f32 = 400.0; // Reduced from 800.0 - creates more frequent terrain features
-pub const RIDGES_SCALE: f32 = 600.0; // Reduced from 1200.0 - more frequent ridge/valley systems
-pub const DETAIL_SCALE: f32 = 100.0; // Reduced from 200.0 - finer surface details
-pub const MICRO_SCALE: f32 = 40.0; // Very fine micro-variations for maximum granularity
+/// How a level's land is formed. Heights are in world units; ground above 36 is impassable.
+#[derive(Debug, Clone, Copy)]
+pub struct TerrainShape {
+    /// Rolling ground across the whole map.
+    pub hill_height: f32,
+    pub hill_size: f32,
+    /// How many times longer hills are north to south; high values make dunes.
+    pub stretch: f32,
+    /// Height of winding lines across the map; negative values cut gullies.
+    pub crease_height: f32,
+    /// Raised blocks of land that armies must go around.
+    pub mesa_height: f32,
+    pub mesa_size: f32,
+    /// How rare mesas are: 0 covers half the map, 0.5 almost none of it.
+    pub mesa_level: f32,
+    /// How gradually mesas rise: 0.05 gives cliffs and flat tops, 0.4 gives rounded hills.
+    pub mesa_edge: f32,
+    /// Height of small bumps.
+    pub roughness: f32,
+}
+
+impl TerrainShape {
+    fn height_at(&self, noise: &Perlin, x: f32, z: f32) -> f32 {
+        // Values around -1 to 1 that vary over `size` units; `layer` picks an independent pattern.
+        let sample = |x: f32, z: f32, size: f32, layer: f32| noise.get([f64::from(x / size + layer), f64::from(z / size + layer)]) as f32;
+        // Bending the coordinates breaks up straight dunes and round mesas.
+        let bend = 70.0;
+        let (x, z) = (x + sample(x, z, 260.0, 11.3) * bend, z + sample(x, z, 260.0, 23.7) * bend);
+
+        let hills = sample(x, z / self.stretch, self.hill_size, 0.0) * self.hill_height;
+        let creases = (1.0 - sample(x, z, 650.0, 101.3).abs() * 9.0).max(0.0) * self.crease_height;
+        let mesas = ((sample(x, z, self.mesa_size, 207.9) - self.mesa_level) / self.mesa_edge).clamp(0.0, 1.0);
+        let mesas = mesas * mesas * (3.0 - 2.0 * mesas) * self.mesa_height;
+        let bumps = (sample(x, z, 100.0, 301.1) + sample(x, z, 45.0, 407.5) * 0.5) * self.roughness;
+        hills + creases + mesas + bumps
+    }
+}
 
 // Shared constants for texture and navigation consistency
 // These heights determine both texture selection and terrain passability
@@ -59,14 +92,31 @@ impl TerrainNormals {
     }
 }
 
+/// Level ground around each base, and how far out the land takes its full shape.
+const BASE_CLEARING: (f32, f32) = (170.0, 340.0);
+
+/// 0 on the level ground around a base, rising to 1 where the land takes its full shape.
+fn wildness(x: f32, z: f32) -> f32 {
+    let to_base = BASE_SPAWNS.map(|base| base.xz().distance(Vec2::new(x, z))).into_iter().fold(f32::MAX, f32::min);
+    let t = ((to_base - BASE_CLEARING.0) / (BASE_CLEARING.1 - BASE_CLEARING.0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Random maps to try before giving up on finding one that connects every base.
+const MAX_MAP_ATTEMPTS: usize = 100;
+
 pub struct StaticTerrainPlugin;
 
 impl Plugin for StaticTerrainPlugin {
     #[instrument(skip_all)]
     fn build(&self, app: &mut App) {
-        let seed: u32 = random();
+        let shape = app.world().resource::<Level>().shape;
+        let (seed, terrain) = std::iter::repeat_with(random::<u32>)
+            .take(MAX_MAP_ATTEMPTS)
+            .map(|seed| (seed, StaticTerrainHeights::from_seed(seed, &shape)))
+            .find(|(_, terrain)| terrain.connects_bases())
+            .expect("the level's terrain shape should leave a path between the bases");
         info!("Map seed: {seed}");
-        let terrain = StaticTerrainHeights::from_seed(seed);
         let normals = TerrainNormals::build(&terrain);
         app.insert_resource(terrain)
             .insert_resource(normals)
@@ -76,11 +126,13 @@ impl Plugin for StaticTerrainPlugin {
     }
 }
 
-/// Which height band of the terrain a texture applies to.
+/// Which part of the terrain a texture applies to.
 #[derive(Clone, Copy, Debug)]
 pub enum TerrainLayer {
     Low,
+    Patch,
     High,
+    Cliff,
 }
 
 /// Request to swap the texture of one terrain layer.
@@ -100,7 +152,7 @@ fn generate_terrain_mipmaps(
     let textures = terrain
         .iter()
         .filter_map(|handle| materials.get(handle))
-        .flat_map(|material| [material.grass_texture.id(), material.dirt_texture.id()]);
+        .flat_map(|material| [&material.high_texture, &material.low_texture, &material.patch_texture, &material.cliff_texture].map(Handle::id));
     for id in textures {
         let is_missing_mips = images.get(id).is_some_and(|image| image.texture_descriptor.mip_level_count == 1);
         if !is_missing_mips {
@@ -159,8 +211,10 @@ fn apply_terrain_texture(
             let Some(material) = materials.get_mut(handle) else { continue };
             let texture = asset_server.load(&event.path);
             match event.layer {
-                TerrainLayer::Low => material.dirt_texture = texture,
-                TerrainLayer::High => material.grass_texture = texture,
+                TerrainLayer::Low => material.low_texture = texture,
+                TerrainLayer::Patch => material.patch_texture = texture,
+                TerrainLayer::High => material.high_texture = texture,
+                TerrainLayer::Cliff => material.cliff_texture = texture,
             }
         }
     }
@@ -177,14 +231,14 @@ pub struct StaticTerrainHeights {
 }
 
 impl StaticTerrainHeights {
-    pub fn from_seed(seed: u32) -> Self {
+    pub fn from_seed(seed: u32, shape: &TerrainShape) -> Self {
         let noise = Perlin::new(seed);
         let res = HEIGHT_GRID_RESOLUTION;
         let step = height_grid_step();
         let heights = (0..res * res)
             .map(|i| {
                 let (x, z) = ((i % res) as f32 * step - TERRAIN_SIZE, (i / res) as f32 * step - TERRAIN_SIZE);
-                sample_terrain_height(&noise, x, z)
+                shape.height_at(&noise, x, z) * wildness(x, z)
             })
             .collect();
         Self { heights }
@@ -216,6 +270,26 @@ impl StaticTerrainHeights {
     /// Check if a position is passable for unit movement
     pub fn is_passable(&self, x: f32, z: f32) -> bool {
         self.get_height(x, z) <= ROCKY_TERRAIN_HEIGHT_THRESHOLD
+    }
+
+    /// Whether units can walk between all the bases.
+    fn connects_bases(&self) -> bool {
+        const QUADS: usize = HEIGHT_GRID_RESOLUTION - 1;
+        let is_open = |x: usize, z: usize| {
+            [(x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)].iter().all(|&(x, z)| self.vertex(x, z) <= ROCKY_TERRAIN_HEIGHT_THRESHOLD)
+        };
+        let [start, others @ ..] = BASE_SPAWNS.map(|base| {
+            let grid = (base.xz() + TERRAIN_SIZE) / height_grid_step();
+            (grid.x as usize, grid.y as usize)
+        });
+        let mut is_reached = vec![false; QUADS * QUADS];
+        let mut frontier = vec![start];
+        while let Some((x, z)) = frontier.pop() {
+            if x >= QUADS || z >= QUADS || is_reached[z * QUADS + x] || !is_open(x, z) { continue; }
+            is_reached[z * QUADS + x] = true;
+            frontier.extend([(x + 1, z), (x.wrapping_sub(1), z), (x, z + 1), (x, z.wrapping_sub(1))]);
+        }
+        others.iter().all(|&(x, z)| is_reached[z * QUADS + x])
     }
 
     /// Searches outward from `origin` in 50-unit rings until a passable cell is found.
@@ -260,9 +334,10 @@ fn spawn_terrain_mesh(
 ) {
     let mesh = generate_heightfield_mesh(TERRAIN_SIZE * 2.0, &terrain_heights);
     let material = SimpleMaterial {
-        grass_texture: assets.server.load(level.high_texture),
-        dirt_texture: assets.server.load(level.low_texture),
-        light_direction: Vec3::new(0.5, -1.0, 0.3), // Sun angle: slightly angled from above
+        high_texture: assets.server.load(level.high_texture),
+        low_texture: assets.server.load(level.low_texture),
+        patch_texture: assets.server.load(level.patch_texture),
+        cliff_texture: assets.server.load(level.cliff_texture),
     };
     commands.spawn((
         Mesh3d(assets.meshes.add(mesh)),
@@ -335,53 +410,4 @@ fn calculate_terrain_normal(x: f32, z: f32, step: f32, terrain_heights: &StaticT
 
 fn height_grid_step() -> f32 {
     TERRAIN_SIZE * 2.0 / (HEIGHT_GRID_RESOLUTION - 1) as f32
-}
-
-/// Sample terrain height at world coordinates with enhanced features
-fn sample_terrain_height(noise: &Perlin, x: f32, z: f32) -> f32 {
-    // Primary landscape features (mountains, hills, valleys)
-    let nx_primary = (x / NOISE_SCALE) as f64;
-    let nz_primary = (z / NOISE_SCALE) as f64;
-    let primary_height = noise.get([nx_primary, nz_primary]) as f32 * NOISE_HEIGHT;
-    
-    // Ridge and valley systems (different scale for more variety)
-    let nx_ridges = (x / RIDGES_SCALE) as f64;
-    let nz_ridges = (z / RIDGES_SCALE) as f64; 
-    let ridge_height = noise.get([nx_ridges + 100.0, nz_ridges + 100.0]) as f32 * NOISE_HEIGHT * 0.7;
-    
-    // Medium-scale features (rolling hills)
-    let nx_med = (x / (NOISE_SCALE * 0.5)) as f64;
-    let nz_med = (z / (NOISE_SCALE * 0.5)) as f64;
-    let medium_height = noise.get([nx_med + 200.0, nz_med + 200.0]) as f32 * NOISE_HEIGHT * 0.4;
-    
-    // Fine details (surface texture)
-    let nx_detail = (x / DETAIL_SCALE) as f64;
-    let nz_detail = (z / DETAIL_SCALE) as f64;
-    let detail_height = noise.get([nx_detail + 300.0, nz_detail + 300.0]) as f32 * NOISE_HEIGHT * 0.15;
-    
-    // Micro-scale variations for maximum terrain granularity
-    let nx_micro = (x / MICRO_SCALE) as f64;
-    let nz_micro = (z / MICRO_SCALE) as f64;
-    let micro_height = noise.get([nx_micro + 400.0, nz_micro + 400.0]) as f32 * NOISE_HEIGHT * 0.08;
-    
-    // Create terrain mask for different biomes
-    let biome_noise = noise.get([(x / 2000.0) as f64, (z / 2000.0) as f64]) as f32;
-    
-    // Combine all height layers with biome-based variation including micro-details
-    let base_height = primary_height + ridge_height + medium_height + detail_height + micro_height;
-    
-    // Apply biome modifications
-    let final_height = if biome_noise > 0.3 {
-        // Mountainous regions - amplify height
-        base_height * 1.4 + 20.0
-    } else if biome_noise < -0.3 {
-        // Valley regions - reduce height and add gentle rolling
-        (base_height * 0.6 - 15.0).max(-25.0)
-    } else {
-        // Plains regions - moderate height with gentle variation
-        base_height * 0.8 + biome_noise * 10.0
-    };
-    
-    // Ensure minimum height for gameplay (don't go too far below sea level)
-    final_height.max(-30.0)
 }

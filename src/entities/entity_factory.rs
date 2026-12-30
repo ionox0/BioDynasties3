@@ -9,6 +9,7 @@ use bevy::scene::SceneInstanceReady;
 use bevy::utils::HashMap;
 use crate::core::components::*;
 use crate::core::unit_stats;
+use crate::rendering::hover_effects::OriginalMaterial;
 
 /// Centralized factory for spawning units and buildings.
 pub struct EntityFactory;
@@ -51,6 +52,8 @@ impl EntityFactory {
                 attack_cooldown: 1.0 / stats.combat.attack_speed,
                 last_attack_time: 0.0,
                 target: None,
+                closest_approach: f32::INFINITY,
+                escaped: None,
                 attack_type: stats.combat.attack_type,
                 is_attacking: false,
                 auto_attack: stats.combat.auto_attack,
@@ -70,12 +73,12 @@ impl EntityFactory {
         position: Vec3,
         player_id: u8,
     ) -> Entity {
-        let stats = building_stats(&building_type);
+        let (health, armor) = building_toughness(&building_type);
         let model_path = building_model_path(&building_type);
 
         let mut entity = commands.spawn((
             SceneRoot(asset_server.load(model_path)),
-            Transform::from_translation(position).with_scale(Vec3::splat(stats.scale)),
+            Transform::from_translation(position).with_scale(Vec3::splat(building_type.scale())),
             RTSUnit { player_id, unit_type: None },
             Position { translation: position },
             Building {
@@ -86,22 +89,18 @@ impl EntityFactory {
                 is_complete: true,
             },
             RTSHealth {
-                current: stats.health,
-                max: stats.health,
-                armor: stats.armor,
+                current: health,
+                max: health,
+                armor,
                 regeneration_rate: 0.0,
                 last_damage_time: 0.0,
             },
             Selectable {
                 is_selected: false,
-                selection_radius: stats.selection_radius,
+                selection_radius: building_type.selection_radius(),
             },
-            CollisionRadius { radius: stats.collision_radius },
-            ProductionQueue {
-                queued: Vec::new(),
-                progress: 0.0,
-                production_time: stats.production_time,
-            },
+            CollisionRadius { radius: building_type.collision_radius() },
+            ProductionQueue::default(),
         ));
 
         entity.insert(Position { translation: position });
@@ -156,6 +155,44 @@ pub(crate) fn style_unit_materials(
     }
 }
 
+/// Dark grey that corpses are tinted, and the faint grey wash that mutes their colours.
+const CORPSE_TINT: Color = Color::srgb(0.35, 0.35, 0.37);
+const CORPSE_WASH: LinearRgba = LinearRgba::rgb(0.03, 0.03, 0.032);
+
+type CorpseMaterialData = (&'static MeshMaterial3d<StandardMaterial>, Option<&'static OriginalMaterial>);
+
+/// A corpse's scene hierarchy and the mesh materials within it.
+#[derive(SystemParam)]
+pub(crate) struct CorpseScene<'w, 's> {
+    children: Query<'w, 's, &'static Children>,
+    materials: Query<'w, 's, CorpseMaterialData>,
+}
+
+/// Swaps a unit's materials for dark grey copies when it becomes a corpse, cached like `style_unit_materials`.
+/// Other resources have no meshes yet when they spawn, so they are unaffected.
+pub(crate) fn tint_corpse(
+    trigger: Trigger<OnAdd, ResourceSource>,
+    mut commands: Commands,
+    scene: CorpseScene,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut tinted: Local<StyledMaterials>,
+) {
+    for descendant in scene.children.iter_descendants(trigger.entity()) {
+        let Ok((current, unhighlighted)) = scene.materials.get(descendant) else { continue };
+        let living = unhighlighted.map_or(&current.0, |original| &original.handle);
+        let Some(handle) = tinted.get(&living.id()).cloned().or_else(|| {
+            let mut material = materials.get(living)?.clone();
+            material.base_color = CORPSE_TINT;
+            material.emissive = CORPSE_WASH;
+            material.emissive_texture = None;
+            let handle = materials.add(material);
+            tinted.insert(living.id(), handle.clone());
+            Some(handle)
+        }) else { continue };
+        commands.entity(descendant).insert(MeshMaterial3d(handle)).remove::<OriginalMaterial>();
+    }
+}
+
 fn add_gatherer_if_needed(entity: &mut EntityCommands, unit_type: &UnitType) {
     if !unit_type.is_worker() { return }
     let (gather_rate, capacity) = if unit_type.is_flyer() { (15.0, 5.0) } else { (10.0, 10.0) };
@@ -168,42 +205,12 @@ fn add_gatherer_if_needed(entity: &mut EntityCommands, unit_type: &UnitType) {
     });
 }
 
-struct BuildingConfig {
-    health: f32,
-    armor: f32,
-    selection_radius: f32,
-    collision_radius: f32,
-    production_time: f32,
-    scale: f32,
-}
-
-fn building_stats(building_type: &BuildingType) -> BuildingConfig {
-    use crate::core::constants::collision;
+/// Max health and armor of a building.
+fn building_toughness(building_type: &BuildingType) -> (f32, f32) {
     match building_type {
-        BuildingType::Queen => BuildingConfig {
-            health: 600.0,
-            armor: 5.0,
-            selection_radius: 10.0,
-            collision_radius: collision::QUEEN_COLLISION_RADIUS,
-            production_time: 8.0,
-            scale: 20.0,
-        },
-        BuildingType::Nursery => BuildingConfig {
-            health: 75.0,
-            armor: 0.0,
-            selection_radius: 5.0,
-            collision_radius: collision::NURSERY_COLLISION_RADIUS,
-            production_time: 6.0,
-            scale: 10.0,
-        },
-        BuildingType::WarriorChamber => BuildingConfig {
-            health: 200.0,
-            armor: 2.0,
-            selection_radius: 8.0,
-            collision_radius: collision::WARRIOR_CHAMBER_COLLISION_RADIUS,
-            production_time: 10.0,
-            scale: 15.0,
-        },
+        BuildingType::Queen => (3000.0, 5.0),
+        BuildingType::Nursery => (75.0, 0.0),
+        BuildingType::WarriorChamber => (200.0, 2.0),
     }
 }
 
@@ -214,7 +221,7 @@ fn unit_model_path(unit_type: &UnitType) -> String {
 
 fn building_model_path(building_type: &BuildingType) -> &'static str {
     match building_type {
-        BuildingType::Queen => "models/objects/anthill.glb#Scene0",
+        BuildingType::Queen => "models/objects/queen_mound.glb#Scene0",
         BuildingType::Nursery => "models/objects/anthill.glb#Scene0",
         BuildingType::WarriorChamber => "models/objects/anthill.glb#Scene0",
     }

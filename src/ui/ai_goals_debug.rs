@@ -82,17 +82,17 @@ fn update_goals_debug(
     let Ok(mut text) = text_q.query.get_single_mut() else {
         return;
     };
-    if snapshot.goals.is_empty() {
+    if snapshot.0.is_empty() {
         **text = "AI Goals\n(empty)".to_string();
     } else {
         let lines: String = snapshot
-            .goals
+            .0
             .iter()
-            .map(|pg| format!("{:.2}  {}\n", pg.priority, format_goal(&pg.goal)))
+            .map(|goal| format!("{}\n", format_goal(goal)))
             .collect();
         **text = format!(
             "AI Goals ({})\n{}",
-            snapshot.goals.len(),
+            snapshot.0.len(),
             lines.trim_end()
         );
     }
@@ -109,6 +109,8 @@ fn format_goal(goal: &UnifiedGoal) -> String {
             ..
         } => format!("BuildUnit({unit_type:?}) p{player_id}"),
         UnifiedGoal::AttackTarget { .. } => "Attack".to_string(),
+        UnifiedGoal::TakeCover { .. } => "Hide".to_string(),
+        UnifiedGoal::LeaveCover { .. } => "Come out".to_string(),
         UnifiedGoal::BuildBuilding {
             building_type,
             player_id,

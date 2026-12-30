@@ -3,6 +3,7 @@
 pub mod action_panel;
 pub mod ai_goals_debug;
 pub mod biome_picker;
+pub mod game_over;
 pub mod icons;
 pub mod placement;
 pub mod resource_display;
@@ -13,6 +14,7 @@ use bevy::prelude::*;
 use action_panel::ActionPanelPlugin;
 use ai_goals_debug::AIGoalsDebugPlugin;
 use biome_picker::BiomePickerPlugin;
+use game_over::GameOverPlugin;
 use placement::PlacementPlugin;
 use resource_display::ResourceDisplayPlugin;
 use team_picker::TeamPickerPlugin;
@@ -30,6 +32,7 @@ impl Plugin for UIPlugin {
                 AIGoalsDebugPlugin,
                 BiomePickerPlugin,
                 TeamPickerPlugin,
+                GameOverPlugin,
             ))
             .add_systems(Startup, (setup_tooltip, icons::load_ui_icons))
             .add_systems(Update, update_tooltip_system);

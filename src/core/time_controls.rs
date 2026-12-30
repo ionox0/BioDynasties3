@@ -1,4 +1,5 @@
 use bevy::prelude::*;
+use crate::rts::victory::GameOverEvent;
 
 /// Plugin for time control systems (fast-forward, pause, etc.)
 pub struct TimeControlPlugin;
@@ -6,7 +7,7 @@ pub struct TimeControlPlugin;
 impl Plugin for TimeControlPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TimeControlSettings>()
-            .add_systems(Update, time_control_input_system);
+            .add_systems(Update, (time_control_input_system, pause_when_game_ends.run_if(on_event::<GameOverEvent>)));
     }
 }
 
@@ -64,6 +65,10 @@ impl TimeControlSettings {
             format!("{}x Fast", self.current_speed as u32)
         }
     }
+}
+
+fn pause_when_game_ends(mut time: ResMut<Time<Virtual>>) {
+    time.pause();
 }
 
 /// System to handle time control input

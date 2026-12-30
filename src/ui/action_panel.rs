@@ -1,14 +1,15 @@
 //! Bottom action bar — always-visible panel combining:
 //!   • BUILD section (left): placement buttons for Queen, Nursery and Warrior Chamber.
-//!   • PRODUCE section (right): unit buttons for the currently selected building.
+//!   • PRODUCE section (right): unit buttons for the currently selected building, and one to empty its garrison.
 //!
-//! Fires `StartPlacementEvent` and `QueueProductionEvent` via events only.
+//! Fires `StartPlacementEvent`, `QueueProductionEvent` and `ReleaseGarrisonEvent` via events only.
 //! No direct mutation of `BuildingPlacement` or `ProductionQueue`.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use crate::core::components::{Building, BuildingType, ProductionQueue, Selectable, UnitType};
+use crate::core::components::{Building, BuildingType, Garrison, ProductionQueue, Selectable, UnitType};
 use crate::core::resources::PlayerTeams;
+use crate::rts::combat::garrison::ReleaseGarrisonEvent;
 use crate::rts::production::QueueProductionEvent;
 use crate::ui::placement::StartPlacementEvent;
 
@@ -29,12 +30,23 @@ pub(crate) struct UnitButtons<'w, 's> {
 
 #[derive(SystemParam)]
 pub(crate) struct AllBuildings<'w, 's> {
-    query: Query<'w, 's, (Entity, &'static Building, &'static Selectable), With<ProductionQueue>>,
+    query: Query<'w, 's, (Entity, &'static Building, &'static Garrison, &'static Selectable), With<ProductionQueue>>,
 }
 
 #[derive(SystemParam)]
 pub(crate) struct ChangedSelectionBuildings<'w, 's> {
     query: Query<'w, 's, Entity, (With<Building>, Changed<Selectable>)>,
+}
+
+/// Buildings that units just entered or left.
+#[derive(SystemParam)]
+pub(crate) struct ChangedGarrisons<'w, 's> {
+    query: Query<'w, 's, &'static Selectable, Changed<Garrison>>,
+}
+
+#[derive(SystemParam)]
+pub(crate) struct ReleaseButtons<'w, 's> {
+    query: Query<'w, 's, (&'static Interaction, &'static ReleaseButton), ButtonInteractionChanged>,
 }
 
 #[derive(SystemParam)]
@@ -75,6 +87,10 @@ pub struct UnitProductionButton {
     pub count: usize,
 }
 
+/// Button that brings out everyone inside a building.
+#[derive(Component)]
+pub struct ReleaseButton(Entity);
+
 /// How many units the batch button under each unit queues at once.
 const BATCH_SIZE: usize = 10;
 
@@ -87,7 +103,7 @@ impl Plugin for ActionPanelPlugin {
         app.add_systems(Startup, setup_action_panel)
             .add_systems(
                 Update,
-                (handle_build_buttons, update_units_section, handle_unit_buttons, update_queue_display).chain(),
+                (handle_build_buttons, update_units_section, handle_unit_buttons, handle_release_button, update_queue_display).chain(),
             );
     }
 }
@@ -208,19 +224,26 @@ fn spawn_unit_button(parent: &mut ChildBuilder, building: Entity, unit_type: Uni
     let column = Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() };
     parent.spawn(column).with_children(|col| {
         let single = UnitProductionButton { building, unit_type, count: 1 };
-        spawn_production_button(col, single, unit_type.display_name().to_string(), 38.0);
+        spawn_production_button(col, single, format!("{}\n{}", unit_type.display_name(), cost_label(unit_type, 1)), 46.0);
         let batch = UnitProductionButton { building, unit_type, count: BATCH_SIZE };
-        spawn_production_button(col, batch, format!("x{BATCH_SIZE}"), 16.0);
+        spawn_production_button(col, batch, format!("x{BATCH_SIZE} {}", cost_label(unit_type, BATCH_SIZE)), 16.0);
     });
 }
 
-fn spawn_production_button(parent: &mut ChildBuilder, button: UnitProductionButton, label: String, height: f32) {
+/// Price of `count` units, such as `74N 37C` (nectar and chitin).
+fn cost_label(unit_type: UnitType, count: usize) -> String {
+    let nectar = unit_type.build_cost_nectar() * count as f32;
+    let chitin = unit_type.build_cost_chitin() * count as f32;
+    if chitin > 0.0 { format!("{nectar:.0}N {chitin:.0}C") } else { format!("{nectar:.0}N") }
+}
+
+fn spawn_production_button(parent: &mut ChildBuilder, button: impl Component, label: String, height: f32) {
     parent
         .spawn((
             button,
             Button,
             Node {
-                width: Val::Px(64.0),
+                width: Val::Px(80.0),
                 height: Val::Px(height),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
@@ -248,24 +271,29 @@ fn handle_build_buttons(
     }
 }
 
-/// Rebuilds unit buttons whenever any building's selection state, or a team, changes.
+/// Rebuilds unit buttons whenever any building's selection state, a team, or the selected building's garrison changes.
 fn update_units_section(
     mut commands: Commands,
     section: ActionPanelSections,
-    changed: ChangedSelectionBuildings,
+    (changed, garrisons): (ChangedSelectionBuildings, ChangedGarrisons),
     all_buildings: AllBuildings,
     teams: Res<PlayerTeams>,
 ) {
-    if changed.query.is_empty() && !teams.is_changed() { return; }
+    let is_garrison_changed = garrisons.query.iter().any(|selectable| selectable.is_selected);
+    if changed.query.is_empty() && !teams.is_changed() && !is_garrison_changed { return; }
     let Ok(section_entity) = section.query.get_single() else { return };
     commands.entity(section_entity).despawn_descendants();
-    let Some((building_entity, building, _)) = all_buildings.query.iter().find(|(_, _, sel)| sel.is_selected) else {
+    let Some((building_entity, building, garrison, _)) = all_buildings.query.iter().find(|(.., sel)| sel.is_selected) else {
         return;
     };
     let Some(team) = teams.0.get(&building.player_id) else { return };
     commands.entity(section_entity).with_children(|parent| {
         for unit_type in team.units().iter().copied().filter(|unit| unit.required_building() == building.building_type) {
             spawn_unit_button(parent, building_entity, unit_type);
+        }
+        if !garrison.0.is_empty() {
+            let label = format!("Release\n{}/{}", garrison.0.len(), Garrison::CAPACITY);
+            spawn_production_button(parent, ReleaseButton(building_entity), label, 46.0);
         }
     });
 }
@@ -278,6 +306,14 @@ fn handle_unit_buttons(
         if *interaction == Interaction::Pressed {
             let event = QueueProductionEvent { building: btn.building, unit_type: btn.unit_type };
             queue_events.send_batch(std::iter::repeat_n(event, btn.count));
+        }
+    }
+}
+
+fn handle_release_button(buttons: ReleaseButtons, mut releases: EventWriter<ReleaseGarrisonEvent>) {
+    for (interaction, button) in &buttons.query {
+        if *interaction == Interaction::Pressed {
+            releases.send(ReleaseGarrisonEvent { building: button.0 });
         }
     }
 }
@@ -305,7 +341,7 @@ fn format_queue(queue: &ProductionQueue) -> String {
     let Some(current) = queue.queued.first() else {
         return "Queue: empty".to_string();
     };
-    let pct = (queue.progress / queue.time_for(current) * 100.0) as u32;
+    let pct = (queue.progress / current.build_time() * 100.0) as u32;
     let waiting = queue.queued.len().saturating_sub(1);
     if waiting > 0 {
         format!("Producing: {} ({}%)  +{} waiting", current.display_name(), pct, waiting)

@@ -1,4 +1,4 @@
-//! Goal executors — consume `GlobalGoalManager` and fire events.
+//! Goal executors — consume `GoalQueue` and fire events.
 //! No direct component mutations; all changes go through existing events.
 
 use bevy::ecs::system::SystemParam;
@@ -9,8 +9,9 @@ use crate::rts::resource::events::SetTargetResourceEvent;
 use crate::rts::movement::events::MovementTargetEvent;
 use crate::rts::production::QueueProductionEvent;
 use crate::rts::combat::events::CombatTargetEvent;
+use crate::rts::combat::garrison::{GarrisonEvent, ReleaseGarrisonEvent};
 use crate::rts::construction::SpawnBuildingEvent;
-use super::types::{GlobalGoalManager, UnifiedGoal};
+use super::types::{GoalQueue, UnifiedGoal};
 
 /// Grouped event writers used by executor helpers.
 #[derive(SystemParam)]
@@ -19,23 +20,25 @@ pub struct AiGoalWriters<'w> {
     pub move_events: EventWriter<'w, MovementTargetEvent>,
     pub queue_production: EventWriter<'w, QueueProductionEvent>,
     pub combat_target: EventWriter<'w, CombatTargetEvent>,
+    pub garrison: EventWriter<'w, GarrisonEvent>,
+    pub release_garrison: EventWriter<'w, ReleaseGarrisonEvent>,
     pub spawn_building: EventWriter<'w, SpawnBuildingEvent>,
 }
 
-/// Drains `GlobalGoalManager` each frame and executes every goal via events.
+/// Drains `GoalQueue` each frame and executes every goal via events.
 pub fn goal_executor(
-    mut goals: ResMut<GlobalGoalManager>,
+    mut goals: ResMut<GoalQueue>,
     mut writers: AiGoalWriters,
     mut stockpiles: ResMut<Stockpiles>,
     resources: Query<&ResourceSource>,
 ) {
-    for pg in goals.drain_sorted() {
-        match &pg.goal {
+    for goal in goals.0.drain(..) {
+        match &goal {
             UnifiedGoal::AssignWorkerToResource { .. } => {
-                execute_assign_worker(&pg.goal, &mut writers, &resources);
+                execute_assign_worker(&goal, &mut writers, &resources);
             }
-            UnifiedGoal::BuildUnit { .. } => {
-                execute_build_unit(&pg.goal, &mut writers, &mut stockpiles);
+            UnifiedGoal::BuildUnit { building, unit_type, .. } => {
+                writers.queue_production.send(QueueProductionEvent { building: *building, unit_type: *unit_type });
             }
             UnifiedGoal::AttackTarget { attacker, target } => {
                 writers.combat_target.send(CombatTargetEvent {
@@ -43,6 +46,12 @@ pub fn goal_executor(
                     target: *target,
                     move_to_range: true,
                 });
+            }
+            UnifiedGoal::TakeCover { unit, building } => {
+                writers.garrison.send(GarrisonEvent { unit: *unit, building: *building });
+            }
+            UnifiedGoal::LeaveCover { building } => {
+                writers.release_garrison.send(ReleaseGarrisonEvent { building: *building });
             }
             UnifiedGoal::BuildBuilding { building_type, position, player_id } => {
                 let cost = building_type.build_cost_nectar();
@@ -87,22 +96,4 @@ fn execute_assign_worker(
         resource_type: resource_type.clone(),
     });
     writers.move_events.send(MovementTargetEvent::new(*worker, *resource_pos));
-}
-
-fn execute_build_unit(
-    goal: &UnifiedGoal,
-    writers: &mut AiGoalWriters,
-    stockpiles: &mut Stockpiles,
-) {
-    let UnifiedGoal::BuildUnit { building, unit_type, player_id } = goal else { return };
-    let cost = unit_type.build_cost_nectar();
-    let stockpile = stockpiles.get_or_insert_mut(*player_id);
-    if stockpile.nectar < cost {
-        return;
-    }
-    stockpile.nectar -= cost;
-    writers.queue_production.send(QueueProductionEvent {
-        building: *building,
-        unit_type: *unit_type,
-    });
 }

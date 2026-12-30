@@ -1,7 +1,7 @@
 //! Unit production system — player and AI agnostic.
 //!
 //! Any system fires `QueueProductionEvent { building, unit_type }` to schedule
-//! a unit. A per-building timer counts down and spawns the unit when ready.
+//! a unit, paid for from its owner's stockpile. A per-building timer counts down and spawns the unit when ready.
 //!
 //! ## Component ownership
 //!
@@ -14,6 +14,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use rand::Rng;
 use crate::core::components::*;
+use crate::core::resources::Stockpiles;
 use crate::entities::entity_factory::EntityFactory;
 use crate::rts::movement::events::MovementTargetEvent;
 use crate::rts::teams::TeamSelectedEvent;
@@ -48,13 +49,21 @@ pub struct QueueProductionEvent {
     pub unit_type: UnitType,
 }
 
-/// Sole writer of `ProductionQueue.queued` — applies `QueueProductionEvent` each frame.
+/// Applies `QueueProductionEvent`: charges the building's owner and queues the unit, or ignores it if they can't afford it.
 fn apply_production_queue_events(
     mut events: EventReader<QueueProductionEvent>,
-    mut queues: Query<&mut ProductionQueue>,
+    mut buildings: Query<(&Building, &mut ProductionQueue)>,
+    mut stockpiles: ResMut<Stockpiles>,
 ) {
     for ev in events.read() {
-        let Ok(mut queue) = queues.get_mut(ev.building) else { continue };
+        let Ok((building, mut queue)) = buildings.get_mut(ev.building) else { continue };
+        let stockpile = stockpiles.get_or_insert_mut(building.player_id);
+        let (nectar, chitin) = (ev.unit_type.build_cost_nectar(), ev.unit_type.build_cost_chitin());
+        if stockpile.nectar < nectar || stockpile.chitin < chitin {
+            continue;
+        }
+        stockpile.nectar -= nectar;
+        stockpile.chitin -= chitin;
         queue.queued.push(ev.unit_type);
     }
 }
@@ -81,11 +90,12 @@ fn production_queue_system(
     for (building, tf, mut queue) in buildings.iter_mut() {
         let Some(unit_type) = queue.queued.first().cloned() else { continue };
         queue.progress += time.delta_secs();
-        let unit_time = queue.time_for(&unit_type);
+        let unit_time = unit_type.build_time();
         if queue.progress < unit_time { continue; }
         queue.progress -= unit_time;
         queue.queued.remove(0);
-        let raw = tf.translation + Vec3::new(30.0, 0.0, 0.0);
+        let clearance = building.building_type.exclusion_radius();
+        let raw = tf.translation + Vec3::X * clearance;
         let pos = spawn.building_grid
             .find_clear_position(raw, &spawn.terrain)
             .unwrap_or_else(|| {
@@ -95,7 +105,7 @@ fn production_queue_system(
         let spawned = EntityFactory::spawn_unit(&mut commands, &asset_server, unit_type, pos, building.player_id);
         let mut rng = rand::thread_rng();
         let angle = rng.gen_range(0.0..std::f32::consts::TAU);
-        let dist = rng.gen_range(0.0..RALLY_RADIUS);
+        let dist = rng.gen_range(clearance..RALLY_RADIUS);
         let rally_xz = spawn.terrain.find_passable_near((tf.translation + Vec3::new(angle.cos() * dist, 0.0, angle.sin() * dist)).xz());
         let rally = Vec3::new(rally_xz.x, spawn.terrain.get_height(rally_xz.x, rally_xz.y), rally_xz.y);
         spawn.move_events.send(MovementTargetEvent::new(spawned, rally));

@@ -1,28 +1,40 @@
 use bevy::ecs::system::SystemParam;
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
+use bevy::pbr::{CascadeShadowConfig, CascadeShadowConfigBuilder};
 use bevy::prelude::*;
+use rand::seq::SliceRandom;
+use rand::Rng;
+use std::f32::consts::TAU;
 use crate::core::components::*;
 use crate::core::constants::{camera, movement};
 use crate::core::resources::PlayerTeams;
 use crate::entities::entity_factory::EntityFactory;
-use crate::entities::prop_factory::{PropFactory, PropType};
+use crate::levels::Level;
 use crate::world::static_terrain::{StaticTerrainHeights, ROCKY_TERRAIN_HEIGHT_THRESHOLD};
 
-const INITIAL_CAMERA_HEIGHT: f32 = 400.0;
-const INITIAL_CAMERA_LOOK_DISTANCE: f32 = 200.0;
+const INITIAL_CAMERA_DISTANCE: f32 = 450.0;
+const INITIAL_CAMERA_PITCH: f32 = 0.85;
 
-/// West edge: 85 % of MAP_BOUNDARY — player 1 spawn.
-const PLAYER_SPAWN: Vec3 = Vec3::new(-2550.0, 0.0, 0.0);
-/// South-east corner — AI player 2 spawn.
-const AI_SPAWN_SE: Vec3 = Vec3::new(2550.0, 0.0, 2550.0);
-/// North-east corner — AI player 3 spawn.
-const AI_SPAWN_NE: Vec3 = Vec3::new(2550.0, 0.0, -2550.0);
+/// How far shadows reach, relative to the camera's zoom distance: enough to cover the usual view.
+const SHADOW_RANGE_RATIO: f32 = 2.5;
+/// Farther than this, shadows are too small to see and not worth drawing.
+const MAX_SHADOW_DISTANCE: f32 = 4000.0;
+
+/// Haze starts and becomes thickest this many zoom distances from the camera, so it only softens the far view.
+const HAZE_RANGE_RATIO: (f32, f32) = (1.6, 9.0);
+const HAZE_OPACITY: f32 = 0.75;
+
+/// Where players 1, 2 and 3 start: the west edge, the south-east corner and the north-east corner.
+pub const BASE_SPAWNS: [Vec3; 3] = [Vec3::new(-2550.0, 0.0, 0.0), Vec3::new(2550.0, 0.0, 2550.0), Vec3::new(2550.0, 0.0, -2550.0)];
+/// Resources and props are scattered within this distance of the map centre, on each axis.
+const SCATTER_EXTENT: f32 = 2550.0;
 
 pub struct ScenePlugin;
 
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, (setup_scene, spawn_bases, scatter_map_resources, scatter_map_props))
-            .add_systems(Update, handle_rts_camera_input);
+            .add_systems(Update, (handle_rts_camera_input, (fit_shadows_to_zoom, fit_haze_to_zoom)).chain());
     }
 }
 
@@ -33,14 +45,13 @@ fn spawn_bases(
     terrain: Res<StaticTerrainHeights>,
     teams: Res<PlayerTeams>,
 ) {
-    for (player_id, spawn) in [(1, PLAYER_SPAWN), (2, AI_SPAWN_SE), (3, AI_SPAWN_NE)] {
+    for (player_id, spawn) in (1..).zip(BASE_SPAWNS) {
         let Some(team) = teams.0.get(&player_id) else { continue };
 
-        let passable = terrain.find_passable_near(spawn.xz());
-        let base_pos = Vec3::new(passable.x, terrain.get_height(passable.x, passable.y), passable.y);
+        let base_pos = Vec3::new(spawn.x, terrain.get_height(spawn.x, spawn.z), spawn.z);
         EntityFactory::spawn_building(&mut commands, &asset_server, BuildingType::Queen, base_pos, player_id);
 
-        for (offset, worker) in [(60.0, 0.0), (60.0, 40.0), (100.0, 0.0)].into_iter().zip(team.workers().cycle()) {
+        for (offset, worker) in [(90.0, 0.0), (90.0, 40.0), (130.0, 0.0)].into_iter().zip(team.workers().cycle()) {
             let (x, z) = (base_pos.x - spawn.x.signum() * offset.0, base_pos.z + offset.1);
             EntityFactory::spawn_unit(&mut commands, &asset_server, worker, Vec3::new(x, terrain.get_height(x, z) + 1.0, z), player_id);
         }
@@ -72,21 +83,19 @@ fn resource_scatter_positions(terrain: &StaticTerrainHeights) -> Vec<Vec3> {
     const TOTAL: usize = 50;
     const MIN_SPACING: f32 = 200.0;
     const MIN_FROM_BASE: f32 = 300.0;
-    const EXTENT: f32 = 2550.0;
 
-    let base_xz = [Vec2::new(-EXTENT, 0.0), Vec2::new(EXTENT, EXTENT), Vec2::new(EXTENT, -EXTENT)];
     let mut positions: Vec<Vec3> = Vec::with_capacity(TOTAL);
     let mut seed = 0xDEAD_BEEFu64;
 
     while positions.len() < TOTAL {
-        let x = (lcg_next(&mut seed) * 2.0 - 1.0) * EXTENT;
-        let z = (lcg_next(&mut seed) * 2.0 - 1.0) * EXTENT;
+        let x = (lcg_next(&mut seed) * 2.0 - 1.0) * SCATTER_EXTENT;
+        let z = (lcg_next(&mut seed) * 2.0 - 1.0) * SCATTER_EXTENT;
         let y = terrain.get_height(x, z);
 
         if y > ROCKY_TERRAIN_HEIGHT_THRESHOLD { continue; }
 
         let flat = Vec2::new(x, z);
-        if base_xz.iter().any(|b| b.distance(flat) < MIN_FROM_BASE) { continue; }
+        if BASE_SPAWNS.iter().any(|base| base.xz().distance(flat) < MIN_FROM_BASE) { continue; }
         if positions.iter().any(|p| Vec2::new(p.x, p.z).distance(flat) < MIN_SPACING) { continue; }
 
         positions.push(Vec3::new(x, y, z));
@@ -110,75 +119,65 @@ fn resource_amount(_rt: &ResourceType) -> f32 {
 
 // ─── Prop scatter ────────────────────────────────────────────────────────────
 
-/// Scatters 80 decorative props across the map using a deterministic LCG.
+/// Scatters clusters of the level's props, keeping bases and resources clear.
 fn scatter_map_props(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     terrain: Res<StaticTerrainHeights>,
+    level: Res<Level>,
 ) {
-    const TOTAL: usize = 12;
-    const MIN_SPACING: f32 = 150.0;
+    const CLUSTERS: usize = 110;
+    const PROPS_PER_CLUSTER: usize = 6;
+    const CLUSTER_RADIUS: f32 = 130.0;
     const MIN_FROM_BASE: f32 = 250.0;
-    const EXTENT: f32 = 2550.0;
+    const MIN_FROM_RESOURCE: f32 = 70.0;
 
-    let prop_types = [
-        PropType::Mushrooms,
-        PropType::SmallRocks,
-        PropType::TermiteMoundSmall,
-        PropType::WoodStick,
-    ];
-    let base_xz = [Vec2::new(-EXTENT, 0.0), Vec2::new(EXTENT, EXTENT), Vec2::new(EXTENT, -EXTENT)];
-    let mut positions: Vec<Vec3> = Vec::with_capacity(TOTAL);
-    let mut seed = 0xC0FFEE42u64;
-
-    while positions.len() < TOTAL {
-        let x = (lcg_next(&mut seed) * 2.0 - 1.0) * EXTENT;
-        let z = (lcg_next(&mut seed) * 2.0 - 1.0) * EXTENT;
-        let y = terrain.get_height(x, z);
-
-        if y > ROCKY_TERRAIN_HEIGHT_THRESHOLD { continue; }
-
-        let flat = Vec2::new(x, z);
-        if base_xz.iter().any(|b| b.distance(flat) < MIN_FROM_BASE) { continue; }
-        if positions.iter().any(|p| Vec2::new(p.x, p.z).distance(flat) < MIN_SPACING) { continue; }
-
-        positions.push(Vec3::new(x, y, z));
-    }
-
-    for (i, pos) in positions.into_iter().enumerate() {
-        let prop_type = prop_types[i % prop_types.len()];
-        PropFactory::spawn_prop(&mut commands, &asset_server, prop_type, pos);
+    let mut rng = rand::thread_rng();
+    let resources = resource_scatter_positions(&terrain);
+    let is_clear = |spot: Vec2| {
+        BASE_SPAWNS.iter().all(|base| base.xz().distance(spot) > MIN_FROM_BASE)
+            && resources.iter().all(|resource| resource.xz().distance(spot) > MIN_FROM_RESOURCE)
+    };
+    for _ in 0..CLUSTERS {
+        let center = Vec2::new(rng.gen_range(-SCATTER_EXTENT..SCATTER_EXTENT), rng.gen_range(-SCATTER_EXTENT..SCATTER_EXTENT));
+        for prop in level.props.choose_multiple(&mut rng, PROPS_PER_CLUSTER) {
+            let spot = center + Vec2::from_angle(rng.gen_range(0.0..TAU)) * rng.gen_range(0.0..CLUSTER_RADIUS);
+            if !is_clear(spot) { continue; }
+            let position = Vec3::new(spot.x, terrain.get_height(spot.x, spot.y), spot.y);
+            prop.spawn(&mut commands, &asset_server, position, (rng.gen_range(0.0..TAU), rng.gen_range(0.6..1.5)));
+        }
     }
 }
 
 // ─── Camera setup & input ────────────────────────────────────────────────────
 
-fn setup_scene(mut commands: Commands) {
-    // RTS camera starts above player 1's base (west edge)
-    commands.spawn((
-        Camera3d::default(),
-        Transform::from_xyz(-2550.0, INITIAL_CAMERA_HEIGHT, INITIAL_CAMERA_LOOK_DISTANCE)
-            .looking_at(Vec3::new(-2550.0, 0.0, 0.0), Vec3::Y),
-        MainCamera,
-        RTSCamera {
-            move_speed: camera::CAMERA_MOVE_SPEED,
-        },
-    ));
+fn setup_scene(mut commands: Commands, terrain: Res<StaticTerrainHeights>, level: Res<Level>) {
+    let mood = level.mood;
+    // RTS camera starts over player 1's base (west edge)
+    let rig = RTSCamera {
+        focus: BASE_SPAWNS[0].xz(),
+        yaw: 0.0,
+        pitch: INITIAL_CAMERA_PITCH,
+        distance: INITIAL_CAMERA_DISTANCE,
+    };
+    let haze = DistanceFog { color: mood.haze_color.with_alpha(HAZE_OPACITY), ..default() };
+    commands.spawn((Camera3d::default(), camera_goal(&rig, &terrain), MainCamera, haze, rig));
+    commands.insert_resource(ClearColor(mood.haze_color));
 
     // Sun
     commands.spawn((
         DirectionalLight {
-            color: Color::srgb(1.0, 0.95, 0.8),
+            color: mood.sun_color,
             illuminance: 32000.0,
-            shadows_enabled: false,
+            shadows_enabled: true,
             ..default()
         },
-        Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -0.8, -0.3, 0.0)),
+        Transform::default().looking_to(mood.sun_direction, Vec3::Y),
     ));
 
     // Ambient fill
     commands.insert_resource(AmbientLight {
-        color: Color::srgb(0.5, 0.5, 0.7),
+        color: mood.ambient_color,
         brightness: 500.0,
     });
 }
@@ -186,54 +185,100 @@ fn setup_scene(mut commands: Commands) {
 /// The player's RTS camera.
 #[derive(SystemParam)]
 pub(crate) struct MainCameras<'w, 's> {
-    query: Query<'w, 's, (&'static mut Transform, &'static RTSCamera), With<MainCamera>>,
+    query: Query<'w, 's, (&'static mut Transform, &'static mut RTSCamera), With<MainCamera>>,
 }
 
-pub fn handle_rts_camera_input(
-    keyboard: Res<ButtonInput<KeyCode>>,
-    mut mouse_wheel: EventReader<bevy::input::mouse::MouseWheel>,
-    mut camera_query: MainCameras,
-    terrain_heights: Res<StaticTerrainHeights>,
-    time: Res<Time>,
+/// Mouse and keyboard state that steers the camera.
+#[derive(SystemParam)]
+pub(crate) struct CameraInput<'w> {
+    keyboard: Res<'w, ButtonInput<KeyCode>>,
+    mouse: Res<'w, ButtonInput<MouseButton>>,
+    motion: Res<'w, AccumulatedMouseMotion>,
+    scroll: Res<'w, AccumulatedMouseScroll>,
+}
+
+impl CameraInput<'_> {
+    /// -1, 0 or 1 depending on which of two opposing keys is held.
+    fn axis(&self, negative: KeyCode, positive: KeyCode) -> f32 {
+        f32::from(self.keyboard.pressed(positive)) - f32::from(self.keyboard.pressed(negative))
+    }
+
+    /// `fast` while Shift is held, `hyper` while Alt is held, otherwise 1.
+    fn speed_multiplier(&self, fast: f32, hyper: f32) -> f32 {
+        if self.keyboard.pressed(KeyCode::ShiftLeft) { fast }
+            else if self.keyboard.pressed(KeyCode::AltLeft) { hyper }
+            else { 1.0 }
+    }
+}
+
+/// WASD pans, middle-mouse drag or the arrow keys rotate and tilt, and scrolling zooms.
+/// Uses real time so the camera feels the same at any game speed.
+pub(crate) fn handle_rts_camera_input(
+    input: CameraInput,
+    mut cameras: MainCameras,
+    terrain: Res<StaticTerrainHeights>,
+    time: Res<Time<Real>>,
 ) {
-    let Ok((mut transform, rts_camera)) = camera_query.query.get_single_mut() else {
-        return;
-    };
-
+    let Ok((mut transform, mut rig)) = cameras.query.get_single_mut() else { return };
     let dt = time.delta_secs();
-    let mut movement_delta = Vec3::ZERO;
+    pan(&mut rig, &input, dt);
+    orbit(&mut rig, &input, dt);
+    zoom(&mut rig, &input);
 
-    if keyboard.pressed(KeyCode::KeyW) { movement_delta += Vec3::NEG_Z; }
-    if keyboard.pressed(KeyCode::KeyS) { movement_delta += Vec3::Z; }
-    if keyboard.pressed(KeyCode::KeyA) { movement_delta += Vec3::NEG_X; }
-    if keyboard.pressed(KeyCode::KeyD) { movement_delta += Vec3::X; }
+    let goal = camera_goal(&rig, &terrain);
+    let ease = 1.0 - (-camera::SMOOTHING_RATE * dt).exp();
+    transform.translation = transform.translation.lerp(goal.translation, ease);
+    transform.rotation = transform.rotation.slerp(goal.rotation, ease);
+}
 
-    if movement_delta.length_squared() > 0.0 {
-        let speed_mult = if keyboard.pressed(KeyCode::ShiftLeft) { 10.0 }
-            else if keyboard.pressed(KeyCode::AltLeft) { 50.0 }
-            else { 1.0 };
-        transform.translation += movement_delta.normalize() * rts_camera.move_speed * speed_mult * dt;
-        transform.translation.x = transform.translation.x.clamp(-movement::CAMERA_BOUNDARY, movement::CAMERA_BOUNDARY);
-        transform.translation.z = transform.translation.z.clamp(-movement::CAMERA_BOUNDARY, movement::CAMERA_BOUNDARY);
+/// Sizes the shadow map to the zoom level: sharp up close, wide from afar.
+/// A single cascade draws each unit only once more, which matters with big armies.
+fn fit_shadows_to_zoom(cameras: Query<&RTSCamera>, mut suns: Query<&mut CascadeShadowConfig>) {
+    let (Ok(rig), Ok(mut shadows)) = (cameras.get_single(), suns.get_single_mut()) else { return };
+    *shadows = CascadeShadowConfigBuilder {
+        num_cascades: 1,
+        maximum_distance: (rig.distance * SHADOW_RANGE_RATIO).min(MAX_SHADOW_DISTANCE),
+        ..default()
     }
+    .build();
+}
 
-    // Terrain-aware height floor
-    let terrain_h = terrain_heights.get_height(transform.translation.x, transform.translation.z);
-    if transform.translation.y < terrain_h + camera::MIN_HEIGHT_ABOVE_TERRAIN {
-        transform.translation.y = terrain_h + camera::MIN_HEIGHT_ABOVE_TERRAIN;
+/// Keeps haze to the far part of the view at any zoom.
+fn fit_haze_to_zoom(mut cameras: Query<(&RTSCamera, &mut DistanceFog)>) {
+    for (rig, mut haze) in &mut cameras {
+        haze.falloff = FogFalloff::Linear { start: rig.distance * HAZE_RANGE_RATIO.0, end: rig.distance * HAZE_RANGE_RATIO.1 };
     }
-    transform.translation.y = transform.translation.y
-        .clamp(camera::MIN_HEIGHT_ABOVE_TERRAIN, camera::MAX_HEIGHT_ABOVE_TERRAIN);
+}
 
-    // Scroll wheel zoom
-    for ev in mouse_wheel.read() {
-        let speed_mult = if keyboard.pressed(KeyCode::ShiftLeft) { camera::ZOOM_SPEED_FAST_MULTIPLIER }
-            else if keyboard.pressed(KeyCode::AltLeft) { camera::ZOOM_SPEED_HYPER_MULTIPLIER }
-            else { 1.0 };
-        let delta = -ev.y * camera::SCROLL_ZOOM_SENSITIVITY * speed_mult;
-        let new_y = transform.translation.y + delta;
-        let min = terrain_h + camera::MIN_HEIGHT_ABOVE_TERRAIN;
-        let max = terrain_h + camera::MAX_HEIGHT_ABOVE_TERRAIN;
-        transform.translation.y = new_y.clamp(min, max);
+/// Moves the focus relative to the camera's heading.
+fn pan(rig: &mut RTSCamera, input: &CameraInput, dt: f32) {
+    let direction = Vec2::new(input.axis(KeyCode::KeyA, KeyCode::KeyD), input.axis(KeyCode::KeyW, KeyCode::KeyS));
+    let speed = camera::CAMERA_MOVE_SPEED * input.speed_multiplier(10.0, 50.0);
+    let step = Vec2::from_angle(-rig.yaw).rotate(direction.normalize_or_zero()) * speed * dt;
+    rig.focus = (rig.focus + step).clamp(Vec2::splat(-movement::CAMERA_BOUNDARY), Vec2::splat(movement::CAMERA_BOUNDARY));
+}
+
+fn orbit(rig: &mut RTSCamera, input: &CameraInput, dt: f32) {
+    let keys = Vec2::new(input.axis(KeyCode::ArrowRight, KeyCode::ArrowLeft), input.axis(KeyCode::ArrowDown, KeyCode::ArrowUp));
+    let mut turn = keys * camera::KEY_ORBIT_SPEED * dt;
+    if input.mouse.pressed(MouseButton::Middle) {
+        turn += Vec2::new(-input.motion.delta.x, input.motion.delta.y) * camera::DRAG_SENSITIVITY;
     }
+    rig.yaw += turn.x;
+    rig.pitch = (rig.pitch + turn.y).clamp(camera::MIN_PITCH, camera::MAX_PITCH);
+}
+
+fn zoom(rig: &mut RTSCamera, input: &CameraInput) {
+    let multiplier = input.speed_multiplier(camera::ZOOM_SPEED_FAST_MULTIPLIER, camera::ZOOM_SPEED_HYPER_MULTIPLIER);
+    let delta = input.scroll.delta.y * camera::SCROLL_ZOOM_SENSITIVITY * multiplier;
+    rig.distance = (rig.distance - delta).clamp(camera::MIN_DISTANCE, camera::MAX_DISTANCE);
+}
+
+/// Where the camera belongs: `distance` back from its focus on the ground, but never inside a hill.
+fn camera_goal(rig: &RTSCamera, terrain: &StaticTerrainHeights) -> Transform {
+    let focus = Vec3::new(rig.focus.x, terrain.get_height(rig.focus.x, rig.focus.y), rig.focus.y);
+    let rotation = Quat::from_euler(EulerRot::YXZ, rig.yaw, -rig.pitch, 0.0);
+    let mut position = focus + rotation * Vec3::Z * rig.distance;
+    position.y = position.y.max(terrain.get_height(position.x, position.z) + camera::MIN_HEIGHT_ABOVE_TERRAIN);
+    Transform::from_translation(position).with_rotation(rotation)
 }

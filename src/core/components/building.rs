@@ -3,6 +3,7 @@ use super::types::{BuildingType, UnitType};
 
 // Owned by: ConstructionPlugin (apply_construction_progress)
 #[derive(Component, Debug, Clone)]
+#[require(Garrison)]
 pub struct Building {
     pub player_id: u8,
     pub building_type: BuildingType,
@@ -18,31 +19,34 @@ pub struct Constructor {
     pub current_target: Option<Entity>,
 }
 
+/// Units hiding inside a building.
+// Owned by: GarrisonPlugin (enter_buildings, empty_garrisons, convert_to_new_team)
+#[derive(Component, Debug, Clone, Default)]
+pub struct Garrison(pub Vec<Occupant>);
+
+impl Garrison {
+    pub const CAPACITY: usize = 10;
+
+    pub fn is_full(&self) -> bool {
+        self.0.len() >= Self::CAPACITY
+    }
+}
+
+/// A unit inside a building.
+#[derive(Debug, Clone)]
+pub struct Occupant {
+    pub unit_type: UnitType,
+    /// Fraction of its max health, which it keeps while inside.
+    pub health: f32,
+}
+
 /// Pending unit production queue for a building.
 ///
 /// Field ownership:
 /// - `queued`    — `ProductionPlugin` (apply_production_queue_events, via events)
 /// - `progress`  — `ProductionPlugin` (production_queue_system, direct write)
-#[derive(Component, Debug, Clone)]
+#[derive(Component, Debug, Clone, Default)]
 pub struct ProductionQueue {
     pub queued: Vec<UnitType>,
     pub progress: f32,
-    pub production_time: f32,
-}
-
-/// Fraction of a building's production time that worker ants take.
-const WORKER_TIME_SCALE: f32 = 0.1;
-
-impl ProductionQueue {
-    /// Seconds this building takes to produce `unit_type`.
-    pub fn time_for(&self, unit_type: &UnitType) -> f32 {
-        let scale = if unit_type.is_worker() && !unit_type.is_flyer() { WORKER_TIME_SCALE } else { 1.0 };
-        self.production_time * scale
-    }
-}
-
-impl Default for ProductionQueue {
-    fn default() -> Self {
-        Self { queued: Vec::new(), progress: 0.0, production_time: 5.0 }
-    }
 }

@@ -3,44 +3,64 @@
 //! ## System order (each Update frame)
 //!
 //! ```text
-//! goal_generator          (fires each strategy generator on a jittered interval)
-//!   ├─ generate_worker_goals     → AssignWorkerToResource goals
-//!   ├─ generate_production_goals → BuildUnit goals
-//!   └─ generate_combat_goals     → AttackTarget goals
-//!   ↓
-//! execute_ai_goals_system (drains GlobalGoalManager → fires events, deducts costs)
+//! assign_workers, spend_nectar, command_armies   (every THINK_INTERVAL)
+//!   ↓ GoalQueue
+//! snapshot_goals (for the debug panel) → goal_executor (goals → events)
 //! ```
 //!
-//! Unit spawning is handled by `ProductionPlugin` in `rts/production.rs`,
-//! which consumes `QueueProductionEvent` independently of the AI tick.
+//! How hard the AI plays is data: see `AiProfile`, set per level.
 
 pub mod goals;
-pub mod strategy;
-mod goal_generator;
+mod strategy;
 
+use std::time::Duration;
 use bevy::prelude::*;
+use bevy::time::common_conditions::on_timer;
 use crate::core::GameSet;
-use goals::types::{GlobalGoalManager, GoalQueueSnapshot};
+use goals::types::{GoalQueue, GoalQueueSnapshot};
 use goals::goal_executor;
-use goal_generator::goal_generator;
+use strategy::{army::command_armies, economy::spend_nectar, workers::assign_workers};
+
+const THINK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The user. Every other player is an AI, and attacks only the user.
+pub const USER_ID: u8 = 1;
+
+/// How hard a level's AI players play.
+#[derive(Debug, Clone, Copy)]
+pub struct AiProfile {
+    pub starting_nectar: f32,
+    /// Workers to have before spending on an army, and to replace when lost.
+    pub workers: usize,
+    /// Seconds before the first wave sets off.
+    pub first_attack: f32,
+    /// Units in the first wave.
+    pub wave_size: usize,
+    /// Extra units in each following wave.
+    pub wave_growth: usize,
+}
 
 pub struct AIPlugin;
 
 impl Plugin for AIPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<GlobalGoalManager>()
+        app.init_resource::<GoalQueue>()
             .init_resource::<GoalQueueSnapshot>()
             .add_systems(
                 Update,
-                (goal_generator, snapshot_goals, goal_executor)
+                (
+                    (assign_workers, spend_nectar, command_armies).run_if(on_timer(THINK_INTERVAL)),
+                    snapshot_goals,
+                    goal_executor,
+                )
                     .chain()
                     .in_set(GameSet::AiGoals),
             );
     }
 }
 
-fn snapshot_goals(goals: Res<GlobalGoalManager>, mut snapshot: ResMut<GoalQueueSnapshot>) {
-    if !goals.goals.is_empty() {
-        snapshot.goals = goals.goals.clone();
+fn snapshot_goals(queue: Res<GoalQueue>, mut snapshot: ResMut<GoalQueueSnapshot>) {
+    if !queue.0.is_empty() {
+        snapshot.0 = queue.0.clone();
     }
 }

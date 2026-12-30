@@ -6,8 +6,8 @@
 //! Design:
 //! - Flow fields handle routing around impassable terrain.
 //! - Building/environment separation always applies (units must not clip geometry).
-//! - Idle units are pushed apart fully; moving units only gently, so separation
-//!   spreads a column out without fighting flow-field steering.
+//! - Units ease apart over several frames, so crowds settle without bouncing and
+//!   columns spread out without fighting flow-field steering.
 //! - Units attacking in range hold their ground, so reinforcements flow around the
 //!   front line instead of shoving it.
 //! - Units squeezed deep into each other crawl over: the smaller one rides up the
@@ -24,16 +24,15 @@ use crate::core::proximity_grid::ProximityCell;
 use crate::core::GameSet;
 use crate::rts::movement::events::StopMovementEvent;
 
-/// Push strength per unit of overlap (world units out per world unit in).
-const SEPARATION_STRENGTH: f32 = 1.0;
+/// How quickly overlapping units ease apart, per second. Clearing the whole overlap at once
+/// makes both units overshoot and bounce between their neighbours.
+const SEPARATION_RATE: f32 = 10.0;
 /// Extra gap kept between two idle units (on top of their summed radii).
 const UNIT_BUFFER: f32 = 0.5;
 /// Extra gap kept between a unit and a building or environment object.
 const BUILDING_BUFFER: f32 = 1.5;
 /// How far a settled crowd may sprawl, relative to a tightly packed circle (about 1).
 const CROWD_SPREAD: f32 = 2.0;
-/// Fraction of the idle push applied to moving units.
-const MOVING_SEPARATION: f32 = 0.25;
 /// Units climb only when closer than this fraction of their summed radii.
 const CLIMB_OVERLAP: f32 = 0.6;
 /// Height of a unit's back above its feet, as a fraction of its collision radius.
@@ -193,10 +192,12 @@ fn separate_units(
         }
         let perch = perch_on(entity, &body, &neighbors);
         let climb = ease_climb(body.climb, perch.as_ref().map_or(0.0, |p| p.height), dt);
-        let slide = perch.as_ref().map_or(Vec3::ZERO, |p| p.out * SLIDE_OFF_SPEED * dt);
-        let push = obstacle_separation(body.pos, body.radius, &obstacles)
-            + crowd_push(&body, &neighbors)
-            + slide;
+        let mut push = obstacle_separation(body.pos, body.radius, &obstacles);
+        // Fighting units hold their ground.
+        if !body.is_fighting {
+            push += crowd_push(&body, &neighbors) * (1.0 - (-SEPARATION_RATE * dt).exp());
+            push += perch.as_ref().map_or(Vec3::ZERO, |p| p.out * SLIDE_OFF_SPEED * dt);
+        }
         tf.translation += Vec3::new(push.x, climb, push.z);
         update_climbing(&mut commands, entity, body.climb > 0.0, climb, perch);
     }
@@ -244,17 +245,12 @@ fn is_destination_full(body: &Body, neighbors: &[(Entity, Body)], bodies: &HashM
     body.pos.xz().distance(target.xz()) < CROWD_SPREAD * crowd_area.sqrt()
 }
 
-/// Push away from crowding neighbours: full strength when idle, gentle while moving, none while fighting.
+/// Push that would clear every overlap with crowding neighbours.
 fn crowd_push(body: &Body, neighbors: &[(Entity, Body)]) -> Vec3 {
-    if body.is_fighting {
-        return Vec3::ZERO;
-    }
-    let strength = if body.idle { 1.0 } else { MOVING_SEPARATION };
-    let push: Vec3 = neighbors
+    neighbors
         .iter()
         .map(|(_, other)| push_away(body.pos, body.radius, other.pos, other.radius, UNIT_BUFFER))
-        .sum();
-    push * strength
+        .sum()
 }
 
 /// The highest back `body` is squeezed onto, if any. Only the smaller unit climbs
@@ -308,5 +304,5 @@ fn push_away(
     if dist >= min_dist || dist < 0.001 {
         return Vec3::ZERO;
     }
-    diff.normalize() * (min_dist - dist) * SEPARATION_STRENGTH
+    diff.normalize() * (min_dist - dist)
 }

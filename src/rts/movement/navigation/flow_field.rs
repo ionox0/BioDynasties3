@@ -14,8 +14,10 @@ const NEIGHBORS: [(i32, i32, u32); 8] = [
     (1, 0, ORTHOGONAL_COST), (-1, 0, ORTHOGONAL_COST), (0, 1, ORTHOGONAL_COST), (0, -1, ORTHOGONAL_COST),
     (1, 1, DIAGONAL_COST), (1, -1, DIAGONAL_COST), (-1, 1, DIAGONAL_COST), (-1, -1, DIAGONAL_COST),
 ];
-/// How far (in cells) start and goal cells may be nudged to reach passable terrain.
-const SNAP_RING: i32 = 6;
+/// Slopes cost this many times more to cross, so routes only use them when nothing else reaches the goal.
+const SLOPE_COST: u32 = 100;
+/// The search runs this much past the last start, so units jostled off their route stay on the map.
+const SEARCH_MARGIN: u32 = 15 * ORTHOGONAL_COST;
 
 /// Cost-to-goal for every cell the search reached. Sparse, so short trips stay cheap.
 pub struct FlowField {
@@ -24,18 +26,12 @@ pub struct FlowField {
 }
 
 impl FlowField {
-    /// Dijkstra outward from `goal`, stopping once every reachable start cell is settled.
+    /// Dijkstra outward from `goal` until every start, or the nearest open ground to it, is reached.
     pub fn build(grid: Arc<NavGrid>, goal: Vec3, starts: &[Vec3]) -> Self {
         let mut costs = HashMap::new();
-        let Some(goal_cell) = grid.cell_of(goal).and_then(|c| grid.nearest_passable(c, SNAP_RING)) else {
-            return Self { costs, grid };
-        };
-        let mut remaining: HashSet<usize> = starts
-            .iter()
-            .filter_map(|&s| grid.cell_of(s).and_then(|c| grid.nearest_passable(c, SNAP_RING)))
-            .filter(|&c| grid.is_connected(c, goal_cell)) // unreachable starts would flood the whole map
-            .map(|c| grid.index(c))
-            .collect();
+        let Some(goal_cell) = grid.cell_of(goal) else { return Self { costs, grid } };
+        let mut remaining: HashSet<usize> = starts.iter().filter_map(|&s| grid.cell_of(s)).map(|c| grid.index(grid.exit_of(c))).collect();
+        let mut limit = u32::MAX;
         let mut open = BinaryHeap::from([Reverse((0u32, goal_cell.x, goal_cell.y))]);
         costs.insert(grid.index(goal_cell), 0);
         while let Some(Reverse((cost, x, z))) = open.pop() {
@@ -43,12 +39,15 @@ impl FlowField {
             if costs.get(&grid.index(cell)).is_some_and(|&best| cost > best) {
                 continue;
             }
-            remaining.remove(&grid.index(cell));
-            if remaining.is_empty() {
+            if remaining.remove(&grid.index(cell)) && remaining.is_empty() {
+                limit = cost + SEARCH_MARGIN;
+            }
+            if cost > limit {
                 break;
             }
-            for (next, step) in passable_neighbors(&grid, cell) {
-                let next_cost = cost + step;
+            for (next, step) in neighbors(&grid, cell) {
+                // Charged for the cell being left on the way to the goal.
+                let next_cost = cost + if grid.is_passable(next) { step } else { step * SLOPE_COST };
                 let entry = costs.entry(grid.index(next)).or_insert(u32::MAX);
                 if next_cost < *entry {
                     *entry = next_cost;
@@ -62,42 +61,45 @@ impl FlowField {
     /// Downhill direction at `pos`, or `None` at the goal / outside the field.
     /// `preference` (length below 1) favours the cheaper neighbors lying along it, so each
     /// unit can take its own branch while still always heading downhill.
-    /// Units standing on blocked cells first head for the nearest open cell.
+    /// On slopes the search didn't reach, heads for the nearest open ground.
     pub fn direction(&self, pos: Vec3, preference: Vec2) -> Option<Vec3> {
         let cell = self.grid.cell_of(pos)?;
-        if self.grid.is_passable(cell) {
+        if self.costs.contains_key(&self.grid.index(cell)) {
             return self.downhill(cell, preference);
         }
-        let center = self.grid.cell_center(self.grid.nearest_passable(cell, SNAP_RING)?);
-        Some(Vec3::new(center.x - pos.x, 0.0, center.y - pos.z).normalize_or_zero())
+        let exit = self.grid.exit_of(cell);
+        let center = self.grid.cell_center(exit);
+        (exit != cell).then(|| Vec3::new(center.x - pos.x, 0.0, center.y - pos.z).normalize_or_zero())
     }
 
     /// Average of the directions to every cheaper neighbor, weighted by how steeply cost drops
     /// and by `preference`. It depends only on the cell, not the unit's spot in it, so units
     /// sharing a cell travel side by side instead of all converging on the same point.
+    /// On a slope it is just the steepest one, as opposite ways off a ridge would cancel out.
     fn downhill(&self, cell: IVec2, preference: Vec2) -> Option<Vec3> {
-        let own = self.costs.get(&self.grid.index(cell)).copied().unwrap_or(u32::MAX);
-        let sum: Vec2 = passable_neighbors(&self.grid, cell)
-            .filter_map(|(next, step)| {
-                let cost = *self.costs.get(&self.grid.index(next))?;
-                let drop = own.checked_sub(cost).filter(|&d| d > 0)?;
-                let dir = (next - cell).as_vec2().normalize();
-                Some(dir * drop as f32 / step as f32 * (1.0 + preference.dot(dir)))
-            })
-            .sum();
-        let dir = sum.try_normalize()?;
+        let own = self.costs.get(&self.grid.index(cell)).copied()?;
+        let ways = neighbors(&self.grid, cell).filter_map(|(next, step)| {
+            let cost = *self.costs.get(&self.grid.index(next))?;
+            let drop = own.checked_sub(cost).filter(|&d| d > 0)?;
+            Some((next - cell).as_vec2().normalize() * drop as f32 / step as f32)
+        });
+        let way: Vec2 = if self.grid.is_passable(cell) {
+            ways.map(|way| way * (1.0 + preference.dot(way.normalize()))).sum()
+        } else {
+            ways.max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))?
+        };
+        let dir = way.try_normalize()?;
         Some(Vec3::new(dir.x, 0.0, dir.y))
     }
 }
 
-/// Passable 8-neighbors; diagonals require both adjacent orthogonal cells open (no corner cutting).
-fn passable_neighbors(grid: &NavGrid, cell: IVec2) -> impl Iterator<Item = (IVec2, u32)> + '_ {
+/// The 8 cells around `cell`; diagonals between open cells can't cut across a slope's corner.
+fn neighbors(grid: &NavGrid, cell: IVec2) -> impl Iterator<Item = (IVec2, u32)> + '_ {
     NEIGHBORS.iter().filter_map(move |&(dx, dz, cost)| {
         let next = cell + IVec2::new(dx, dz);
-        let is_open = grid.is_passable(next)
-            && (dx == 0 || dz == 0
-                || (grid.is_passable(cell + IVec2::new(dx, 0)) && grid.is_passable(cell + IVec2::new(0, dz))));
-        is_open.then_some((next, cost))
+        let is_open = |c: IVec2| grid.is_passable(c);
+        let cuts_corner = is_open(cell) && is_open(next) && !(is_open(cell + IVec2::new(dx, 0)) && is_open(cell + IVec2::new(0, dz)));
+        (grid.contains(next) && !cuts_corner).then_some((next, cost))
     })
 }
 
@@ -144,6 +146,23 @@ mod tests {
                 assert!(grid.cell_of(pos).is_some_and(|c| grid.is_passable(c)), "entered a wall at {pos:?}");
             }
             assert_eq!(grid.cell_of(pos), grid.cell_of(goal), "did not reach the goal cell");
+        }
+    }
+
+    #[test]
+    fn units_get_onto_slopes_and_out_of_pockets() {
+        // The only open cell in a sloped area, x and z 10 to 16, is a pocket at its centre.
+        let is_open = |x: i32, z: i32| !((10..=16).contains(&x) && (10..=16).contains(&z)) || (x, z) == (13, 13);
+        let grid = Arc::new(NavGrid::from_cells((0..400).map(|i| is_open(i % 20, i / 20)).collect(), 20, 0.0));
+        let (ground, pocket, slope) = (world(IVec2::new(3, 5)), world(IVec2::new(13, 13)), world(IVec2::new(12, 14)));
+        for (start, goal) in [(pocket, ground), (slope, ground), (ground, pocket), (ground, slope)] {
+            let field = FlowField::build(Arc::clone(&grid), goal, &[start]);
+            let mut pos = start;
+            for _ in 0..200 {
+                let Some(dir) = field.direction(pos, Vec2::ZERO) else { break };
+                pos += dir * CELL_SIZE * 0.25;
+            }
+            assert_eq!(grid.cell_of(pos), grid.cell_of(goal), "stuck between {start:?} and {goal:?}");
         }
     }
 

@@ -5,7 +5,6 @@
 
 use crate::core::components::{AttackType, UnitType};
 use crate::core::constants::collision;
-use std::collections::HashMap;
 
 // Base unit statistics
 const BASE_HEALTH: f32 = 100.0;
@@ -72,12 +71,30 @@ pub struct UnitStatsConfig {
     pub model_scale: f32,
 }
 
+impl UnitStatsConfig {
+    /// Fair nectar price for these stats, so changing a stat reprices the unit.
+    ///
+    /// Based on Lanchester's square law, where a unit is worth √(health × damage per second).
+    /// The exponents are tuned so armies of equal cost fight about evenly.
+    pub fn nectar_cost(&self) -> f32 {
+        const NECTAR_PER_WORTH: f32 = 0.0698;
+        const FIGHT_EXPONENT: f32 = 0.6;
+        const SPEED_EXPONENT: f32 = 0.18;
+        const RANGE_EXPONENT: f32 = 0.35;
+        let effective_health = self.health.max * (1.0 + self.health.armor / 100.0);
+        let damage_per_second = self.combat.attack_damage * self.combat.attack_speed;
+        let worth = (effective_health * damage_per_second).powf(FIGHT_EXPONENT)
+            * self.movement.max_speed.powf(SPEED_EXPONENT)
+            * self.combat.attack_range.powf(RANGE_EXPONENT);
+        (worth * NECTAR_PER_WORTH).round()
+    }
+}
+
 // ─── Dynamic generation ───────────────────────────────────────────────────────
 
 fn generate_unit_stats(unit_type: &UnitType) -> UnitStatsConfig {
     let role = unit_type.role();
-    let role_stats = get_role_base_stats();
-    let base = role_stats.get(&role).unwrap();
+    let base = role_base_stats(&role);
 
     let collision_radius = if unit_type.is_worker() { collision::WORKER_COLLISION_RADIUS } else { collision::DEFAULT_UNIT_COLLISION_RADIUS };
 
@@ -105,7 +122,7 @@ fn generate_unit_stats(unit_type: &UnitType) -> UnitStatsConfig {
                 AttackType::Melee => 1.5,
                 AttackType::Siege => 0.9,
             },
-            attack_type: base.attack_type.clone(),
+            attack_type: base.attack_type,
             auto_attack: role != UnitRole::Economic,
         },
         movement: MovementStats { max_speed: speed },
@@ -115,65 +132,64 @@ fn generate_unit_stats(unit_type: &UnitType) -> UnitStatsConfig {
     }
 }
 
-fn get_role_base_stats() -> HashMap<UnitRole, BaseStats> {
-    let mut stats = HashMap::new();
-
-    stats.insert(UnitRole::Economic, BaseStats {
-        health_multiplier: 0.8,
-        damage_multiplier: 0.4,
-        speed_multiplier: 1.0,
-        armor_base: 0.0,
-        attack_type: AttackType::Melee,
-        animation_speed: 1.5,
-        model_scale: 14.0,
-    });
-    stats.insert(UnitRole::Tank, BaseStats {
-        health_multiplier: 1.8,
-        damage_multiplier: 0.8,
-        speed_multiplier: 0.7,
-        armor_base: 3.0,
-        attack_type: AttackType::Melee,
-        animation_speed: 0.7,
-        model_scale: 22.0,
-    });
-    stats.insert(UnitRole::Dps, BaseStats {
-        health_multiplier: 0.9,
-        damage_multiplier: 1.4,
-        speed_multiplier: 0.55,
-        armor_base: 0.5,
-        attack_type: AttackType::Melee,
-        animation_speed: 1.2,
-        model_scale: 20.0,
-    });
-    stats.insert(UnitRole::Scout, BaseStats {
-        health_multiplier: 0.7,
-        damage_multiplier: 0.6,
-        speed_multiplier: 1.6,
-        armor_base: 0.0,
-        attack_type: AttackType::Melee,
-        animation_speed: 1.4,
-        model_scale: 17.0,
-    });
-    stats.insert(UnitRole::Siege, BaseStats {
-        health_multiplier: 1.5,
-        damage_multiplier: 2.0,
-        speed_multiplier: 0.6,
-        armor_base: 2.0,
-        attack_type: AttackType::Siege,
-        animation_speed: 0.8,
-        model_scale: 25.0,
-    });
-    stats.insert(UnitRole::Elite, BaseStats {
-        health_multiplier: 2.5,
-        damage_multiplier: 2.2,
-        speed_multiplier: 2.0,
-        armor_base: 3.0,
-        attack_type: AttackType::Melee,
-        animation_speed: 1.0,
-        model_scale: 27.0,
-    });
-
-    stats
+/// Each role trades strengths for weaknesses; `UnitStatsConfig::nectar_cost` prices what is left over.
+fn role_base_stats(role: &UnitRole) -> BaseStats {
+    match role {
+        UnitRole::Economic => BaseStats {
+            health_multiplier: 0.8,
+            damage_multiplier: 0.4,
+            speed_multiplier: 1.0,
+            armor_base: 0.0,
+            attack_type: AttackType::Melee,
+            animation_speed: 1.5,
+            model_scale: 14.0,
+        },
+        UnitRole::Tank => BaseStats {
+            health_multiplier: 1.8,
+            damage_multiplier: 0.8,
+            speed_multiplier: 0.7,
+            armor_base: 3.0,
+            attack_type: AttackType::Melee,
+            animation_speed: 0.7,
+            model_scale: 22.0,
+        },
+        UnitRole::Dps => BaseStats {
+            health_multiplier: 0.9,
+            damage_multiplier: 1.4,
+            speed_multiplier: 0.9,
+            armor_base: 0.5,
+            attack_type: AttackType::Melee,
+            animation_speed: 1.2,
+            model_scale: 20.0,
+        },
+        UnitRole::Scout => BaseStats {
+            health_multiplier: 0.7,
+            damage_multiplier: 0.6,
+            speed_multiplier: 1.6,
+            armor_base: 0.0,
+            attack_type: AttackType::Melee,
+            animation_speed: 1.4,
+            model_scale: 17.0,
+        },
+        UnitRole::Siege => BaseStats {
+            health_multiplier: 1.5,
+            damage_multiplier: 2.0,
+            speed_multiplier: 0.6,
+            armor_base: 2.0,
+            attack_type: AttackType::Siege,
+            animation_speed: 0.8,
+            model_scale: 25.0,
+        },
+        UnitRole::Elite => BaseStats {
+            health_multiplier: 2.5,
+            damage_multiplier: 2.2,
+            speed_multiplier: 0.9,
+            armor_base: 3.0,
+            attack_type: AttackType::Melee,
+            animation_speed: 1.0,
+            model_scale: 27.0,
+        },
+    }
 }
 
 /// Returns the complete stats configuration for a given unit type.

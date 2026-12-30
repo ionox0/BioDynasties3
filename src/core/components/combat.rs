@@ -46,6 +46,10 @@ pub struct Combat {
     pub attack_cooldown: f32,
     pub last_attack_time: f32,
     pub target: Option<Entity>,
+    /// Nearest the unit has got to its target. If the target then pulls away, the unit gives up.
+    pub closest_approach: f32,
+    /// A target the unit gave up on, and when.
+    pub escaped: Option<(Entity, f32)>,
     pub attack_type: AttackType,
     pub is_attacking: bool,
     pub auto_attack: bool,
@@ -59,6 +63,8 @@ impl Default for Combat {
             attack_cooldown: 1.0 / 1.5,
             last_attack_time: 0.0,
             target: None,
+            closest_approach: f32::INFINITY,
+            escaped: None,
             attack_type: AttackType::Melee,
             is_attacking: false,
             auto_attack: false,
@@ -92,3 +98,13 @@ impl Default for CombatState {
 // Owned by: LifecyclePlugin (mark_dying_units)
 #[derive(Component, Debug)]
 pub struct Dying;
+
+/// The building a unit is on its way to hide in.
+// Owned by: GarrisonPlugin (send_to_garrison, enter_buildings). Player orders remove it.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct Entering(pub Entity);
+
+/// Where a fighter that went to help others came from, and returns to afterwards.
+// Owned by: CombatPlugin (call_for_help, return_to_post)
+#[derive(Component, Debug, Clone, Copy)]
+pub struct Post(pub Vec3);

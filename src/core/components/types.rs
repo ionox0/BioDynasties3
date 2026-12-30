@@ -1,6 +1,6 @@
 use rand::seq::IteratorRandom;
 use serde::{Deserialize, Serialize};
-use crate::core::unit_stats::UnitRole;
+use crate::core::unit_stats::{get_unit_stats, UnitRole};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum BuildingType {
@@ -119,7 +119,7 @@ impl Team {
         self.units().iter().copied().filter(UnitType::is_worker)
     }
 
-    pub fn military(&self) -> impl Iterator<Item = UnitType> {
+    pub fn military(&self) -> impl Iterator<Item = UnitType> + Clone {
         self.units().iter().copied().filter(|unit| !unit.is_worker())
     }
 
@@ -139,14 +139,34 @@ impl BuildingType {
         }
     }
 
-    /// Radius (world units) that must be clear of other buildings and passable terrain
+    /// Model scale. The only size to set: every radius below follows from it.
+    pub fn scale(&self) -> f32 {
+        match self {
+            BuildingType::Queen          => 60.0,
+            BuildingType::Nursery        => 30.0,
+            BuildingType::WarriorChamber => 45.0,
+        }
+    }
+
+    /// Radius units can't walk into.
+    pub fn collision_radius(&self) -> f32 {
+        self.scale() * 0.6
+    }
+
+    /// Radius within which the cursor hits the building.
+    pub fn selection_radius(&self) -> f32 {
+        self.scale() * 0.5
+    }
+
+    /// Radius that must be clear of other buildings and passable terrain
     /// before a unit can spawn or a new building can be placed nearby.
     pub fn exclusion_radius(&self) -> f32 {
-        match self {
-            BuildingType::Queen          => 42.0,  // collision 12 + 30 buffer
-            BuildingType::Nursery        => 38.0,  // collision  8 + 30 buffer
-            BuildingType::WarriorChamber => 40.0,  // collision 10 + 30 buffer
-        }
+        self.collision_radius() + 30.0
+    }
+
+    /// How close to the centre a worker must get to deliver.
+    pub fn dropoff_radius(&self) -> f32 {
+        self.collision_radius() + 34.0
     }
 
     /// Nectar cost to place this building.
@@ -181,6 +201,20 @@ impl UnitType {
 
     /// Nectar cost to produce this unit.
     pub fn build_cost_nectar(&self) -> f32 {
-        if self.is_worker() { 20.0 } else { 30.0 }
+        if self.is_worker() { 20.0 } else { get_unit_stats(self).nectar_cost() }
+    }
+
+    /// Chitin cost to produce this unit, on top of nectar. Only advanced fighters need any.
+    pub fn build_cost_chitin(&self) -> f32 {
+        match self.role() {
+            UnitRole::Elite | UnitRole::Siege => (self.build_cost_nectar() / 2.0).round(),
+            UnitRole::Economic | UnitRole::Tank | UnitRole::Dps | UnitRole::Scout => 0.0,
+        }
+    }
+
+    /// Seconds to produce this unit. Follows nectar cost, so every building turns nectar into units at the same rate.
+    pub fn build_time(&self) -> f32 {
+        const NECTAR_PER_SECOND: f32 = 5.0;
+        self.build_cost_nectar() / NECTAR_PER_SECOND
     }
 }

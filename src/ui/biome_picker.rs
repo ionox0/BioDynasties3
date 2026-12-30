@@ -77,10 +77,10 @@ fn setup_biome_picker(mut commands: Commands, asset_server: Res<AssetServer>) {
             ZIndex(900),
         ))
         .with_children(|panel| {
-            for (label, layer) in [("Lowland", TerrainLayer::Low), ("Highland", TerrainLayer::High)] {
+            for (label, layer) in [("Lowland", TerrainLayer::Low), ("Lowland patches", TerrainLayer::Patch), ("Highland", TerrainLayer::High), ("Highland cliffs", TerrainLayer::Cliff)] {
                 panel.spawn((Text::new(label), TextFont { font_size: 12.0, ..default() }));
                 panel
-                    .spawn(Node { flex_wrap: FlexWrap::Wrap, max_width: Val::Px(480.0), row_gap: Val::Px(4.0), column_gap: Val::Px(4.0), ..default() })
+                    .spawn(Node { flex_wrap: FlexWrap::Wrap, max_width: Val::Px(660.0), row_gap: Val::Px(4.0), column_gap: Val::Px(4.0), ..default() })
                     .with_children(|row| spawn_biome_buttons(row, layer, &asset_server));
             }
         });

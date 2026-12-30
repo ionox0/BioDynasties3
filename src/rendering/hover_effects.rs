@@ -90,14 +90,9 @@ pub fn apply_hover_effects(
 
             let mut hover_material = original_material.clone();
 
-            // Apply green tint (mix with existing color)
-            let original_linear = LinearRgba::from(hover_material.base_color);
-            let green_tint = LinearRgba::rgb(0.0, 1.0, 0.0);
-            hover_material.base_color = Color::from(LinearRgba::rgb(
-                original_linear.red * 0.7 + green_tint.red * 0.3,
-                original_linear.green * 0.7 + green_tint.green * 0.3,
-                original_linear.blue * 0.7 + green_tint.blue * 0.3,
-            ));
+            // Tint green but keep transparency: some models include an invisible ground plane.
+            let original_color = hover_material.base_color.to_linear();
+            hover_material.base_color = original_color.mix(&LinearRgba::GREEN, 0.3).with_alpha(original_color.alpha).into();
             hover_material.emissive = LinearRgba::rgb(0.0, 0.2, 0.0);
 
             let hover_handle = materials.add(hover_material);

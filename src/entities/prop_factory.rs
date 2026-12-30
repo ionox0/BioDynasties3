@@ -1,57 +1,66 @@
-//! Factory for spawning decorative environmental props.
-//!
-//! Call `PropFactory::spawn_prop` to place any `PropType` at a world position.
+//! Decorative scenery, cut from larger models by `tools/props/prepare.py`.
 
 use bevy::prelude::*;
 
-// ─── Prop configuration ───────────────────────────────────────────────────────
-
-const MUSHROOMS_SCALE: f32 = 60.0;
-const SMALL_ROCKS_SCALE: f32 = 37.5;
-const TERMITE_MOUND_SMALL_SCALE: f32 = 0.75;
-const WOOD_STICK_SCALE: f32 = 7.5;
-
-/// Marker component for all environmental props.
-#[derive(Component)]
-pub struct EnvProp;
-
-/// The four supported decorative prop types.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PropType {
-    Mushrooms,
-    SmallRocks,
-    TermiteMoundSmall,
-    WoodStick,
+/// A decorative model: one unit across in its file, `size` world units across in the game.
+#[derive(Debug, Clone, Copy)]
+pub struct Prop {
+    model: &'static str,
+    size: f32,
 }
 
-pub struct PropFactory;
+const fn prop(model: &'static str, size: f32) -> Prop {
+    Prop { model, size }
+}
 
-impl PropFactory {
-    pub fn spawn_prop(commands: &mut Commands, asset_server: &AssetServer, prop_type: PropType, position: Vec3) {
-        let path = prop_model_path(prop_type);
-        let scale = prop_model_scale(prop_type);
+pub const DESERT_PROPS: &[Prop] = &[
+    prop("rock_1", 45.0),
+    prop("rock_2", 30.0),
+    prop("rock_3", 60.0),
+    prop("dry_grass", 22.0),
+    prop("dry_grass", 30.0),
+    prop("dry_grass", 26.0),
+    prop("dead_tree", 90.0),
+    prop("stick", 90.0),
+    prop("termite_hill", 60.0),
+];
+
+pub const GRASSLAND_PROPS: &[Prop] = &[
+    prop("grass_1", 40.0),
+    prop("grass_2", 40.0),
+    prop("grass_3", 32.0),
+    prop("grass_4", 32.0),
+    prop("fern", 50.0),
+    prop("daisies", 25.0),
+    prop("mushroom_2", 30.0),
+    prop("mushroom_3", 30.0),
+    prop("river_rock_1", 45.0),
+    prop("river_rock_2", 40.0),
+];
+
+pub const DIRT_PROPS: &[Prop] = &[
+    prop("mushroom_1", 25.0),
+    prop("mushroom_4", 40.0),
+    prop("mushroom_5", 30.0),
+    prop("mushroom_6", 35.0),
+    prop("mushroom_7", 35.0),
+    prop("pine_cone", 35.0),
+    prop("stick", 80.0),
+    prop("reeds", 45.0),
+    prop("reeds", 60.0),
+    prop("anthill", 70.0),
+];
+
+impl Prop {
+    /// Places the prop at `position`, turned by `yaw` radians and `scale` times its usual size.
+    pub fn spawn(&self, commands: &mut Commands, asset_server: &AssetServer, position: Vec3, (yaw, scale): (f32, f32)) {
+        let size = self.size * scale;
         commands.spawn((
-            EnvProp,
-            SceneRoot(asset_server.load(path)),
-            Transform::from_translation(position).with_scale(Vec3::splat(scale)),
+            SceneRoot(asset_server.load(format!("models/objects/props/{}.glb#Scene0", self.model))),
+            // Sunk a little so the base stays buried on slopes.
+            Transform::from_translation(position - Vec3::Y * size * 0.05)
+                .with_rotation(Quat::from_rotation_y(yaw))
+                .with_scale(Vec3::splat(size)),
         ));
-    }
-}
-
-fn prop_model_path(prop_type: PropType) -> &'static str {
-    match prop_type {
-        PropType::Mushrooms => "models/objects/good/mushrooms.glb#Scene0",
-        PropType::SmallRocks => "models/objects/good/small_rocks.glb#Scene0",
-        PropType::TermiteMoundSmall => "models/objects/good/termite_mound_small.glb#Scene0",
-        PropType::WoodStick => "models/objects/good/wood_stick.glb#Scene0",
-    }
-}
-
-fn prop_model_scale(prop_type: PropType) -> f32 {
-    match prop_type {
-        PropType::Mushrooms => MUSHROOMS_SCALE,
-        PropType::SmallRocks => SMALL_ROCKS_SCALE,
-        PropType::TermiteMoundSmall => TERMITE_MOUND_SMALL_SCALE,
-        PropType::WoodStick => WOOD_STICK_SCALE,
     }
 }

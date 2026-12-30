@@ -7,11 +7,15 @@ use bevy::ecs::system::SystemParam;
 use bevy::input::InputSystem;
 use bevy::prelude::*;
 use crate::core::components::{ResourceSource, Selectable};
+use crate::world::static_terrain::StaticTerrainHeights;
 
 /// Hit radius of resources and corpses, which have no `Selectable`, per unit of model scale.
 const RESOURCE_HIT_RATIO: f32 = 0.5;
 /// Smallest hit radius per unit of camera distance, so distant things stay clickable (about 20 pixels).
 const MIN_HIT_RATIO: f32 = 0.025;
+/// The cursor's ray has reached the ground once it is this close above it.
+const GROUND_TOLERANCE: f32 = 0.1;
+const MAX_GROUND_STEPS: usize = 512;
 
 /// Everything the cursor can hover: units and buildings, then resources and corpses.
 #[derive(SystemParam)]
@@ -42,6 +46,7 @@ fn update_cursor_state(
     windows: Query<&Window>,
     camera_q: Query<(&Camera, &GlobalTransform)>,
     targets: CursorTargets,
+    terrain: Res<StaticTerrainHeights>,
 ) {
     let Ok(window) = windows.get_single() else { return };
     let Ok((camera, camera_tf)) = camera_q.get_single() else { return };
@@ -50,17 +55,28 @@ fn update_cursor_state(
         return;
     };
 
-    // Approximate ground plane intersection (y ≈ 0)
-    let ground_t = if ray.direction.y.abs() > 0.001 {
-        (-ray.origin.y / ray.direction.y).max(0.0)
-    } else {
-        1000.0
-    };
-    cursor_state.world_position = ray.origin + *ray.direction * ground_t;
+    cursor_state.world_position = ground_hit(&ray, &terrain);
 
-    let selectables = targets.selectables.iter().map(|(entity, tf, selectable)| (entity, tf.translation, selectable.selection_radius));
+    // Their hit spheres rest on the ground, so tall buildings are clickable above the base.
+    let selectables = targets.selectables.iter().map(|(entity, tf, selectable)| {
+        (entity, tf.translation + Vec3::Y * selectable.selection_radius, selectable.selection_radius)
+    });
     let resources = targets.resources.iter().map(|(entity, tf)| (entity, tf.translation, tf.scale.x * RESOURCE_HIT_RATIO));
     cursor_state.hovered = closest_hit(&ray, selectables.chain(resources));
+}
+
+/// Where `ray` first meets the terrain. Each step covers half the drop to the ground below,
+/// so it slows down near the surface instead of skipping through hills.
+fn ground_hit(ray: &Ray3d, terrain: &StaticTerrainHeights) -> Vec3 {
+    let mut point = ray.origin;
+    for _ in 0..MAX_GROUND_STEPS {
+        let drop = point.y - terrain.get_height(point.x, point.z);
+        if drop < GROUND_TOLERANCE {
+            break;
+        }
+        point += *ray.direction * drop * 0.5;
+    }
+    point
 }
 
 /// The entity whose hit sphere (centre, radius) the ray passes most directly through.

@@ -210,7 +210,7 @@ fn begin_placement(
         ..default()
     });
     let preview = commands.spawn((
-        Mesh3d(meshes.add(Cuboid::new(8.0, 6.0, 8.0))),
+        Mesh3d(meshes.add(Cylinder::new(building_type.collision_radius(), 18.0))),
         MeshMaterial3d(valid.clone()),
         PlacementPreview { valid, invalid },
         Transform::default(),

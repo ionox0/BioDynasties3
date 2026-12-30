@@ -24,9 +24,21 @@ pub mod movement {
 
 // === CAMERA SYSTEM ===
 pub mod camera {
-    pub const MIN_HEIGHT_ABOVE_TERRAIN: f32 = 50.0;
-    /// High enough to view the entire map.
-    pub const MAX_HEIGHT_ABOVE_TERRAIN: f32 = 20000.0;
+    /// Closest and farthest the camera gets to the point it orbits; the farthest shows the entire map.
+    pub const MIN_DISTANCE: f32 = 50.0;
+    pub const MAX_DISTANCE: f32 = 20000.0;
+    /// Keeps hills from swallowing the camera at low angles.
+    pub const MIN_HEIGHT_ABOVE_TERRAIN: f32 = 20.0;
+    /// Tilt limits in radians below the horizon. The lowest keeps the whole view below the horizon,
+    /// so the cursor is always over ground.
+    pub const MIN_PITCH: f32 = 0.44;
+    pub const MAX_PITCH: f32 = 1.55;
+    /// Radians turned per pixel of middle-mouse drag.
+    pub const DRAG_SENSITIVITY: f32 = 0.005;
+    /// Radians turned per second while an arrow key is held.
+    pub const KEY_ORBIT_SPEED: f32 = 1.5;
+    /// How quickly the view catches up with the controls, per second.
+    pub const SMOOTHING_RATE: f32 = 12.0;
     pub const CAMERA_MOVE_SPEED: f32 = 250.0;
 
     /// World units moved per scroll-wheel click.
@@ -41,10 +53,6 @@ pub mod camera {
 pub mod collision {
     pub const WORKER_COLLISION_RADIUS: f32 = 6.0;
     pub const DEFAULT_UNIT_COLLISION_RADIUS: f32 = 10.0;
-
-    pub const NURSERY_COLLISION_RADIUS: f32 = 8.0;
-    pub const WARRIOR_CHAMBER_COLLISION_RADIUS: f32 = 10.0;
-    pub const QUEEN_COLLISION_RADIUS: f32 = 12.0;
 }
 
 // === UI CONSTANTS ===
@@ -68,20 +76,10 @@ pub mod team_colors {
     pub const UNKNOWN_PLAYER_PRIMITIVE: Color = Color::srgb(0.6, 0.6, 0.6); // Light gray
 }
 
-// === RESOURCE SYSTEM ===
-pub mod resources {
-    pub const STARTING_NECTAR: f32 = 120.0;
-    pub const STARTING_CHITIN: f32 = 120.0;
-    pub const STARTING_MINERALS: f32 = 120.0;
-    pub const STARTING_PHEROMONES: f32 = 120.0;
-}
-
 // === RESOURCE INTERACTION ===
 pub mod resource_interaction {
     /// Gathering happens within this distance of a resource.
     pub const GATHERING_DISTANCE: f32 = 40.0;
-    /// Resources are delivered within this distance of a drop-off building.
-    pub const DROPOFF_TRAVEL_DISTANCE: f32 = 45.0;
 }
 
 // === GRID SYSTEM ===

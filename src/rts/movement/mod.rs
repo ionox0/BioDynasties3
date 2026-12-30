@@ -29,6 +29,8 @@ use self::navigation::systems::{poll_flow_fields, NavGridResource, PendingFlowFi
 const DIRECT_STEER_RANGE: f32 = CELL_SIZE * 2.0;
 /// Longest straight line checked for a direct route (longer orders always use a flow field).
 const LINE_CHECK_RANGE: f32 = 1000.0;
+/// Farthest units go from the map's centre on each axis: the middle of the outermost navigation cells.
+const EDGE: f32 = mc::MAP_BOUNDARY - CELL_SIZE * 0.5;
 
 pub struct MovementPlugin;
 
@@ -75,23 +77,24 @@ fn apply_movement_targets(
     let mut orders: HashMap<IVec2, (Vec3, Vec<RouteRequest>)> = HashMap::new();
     for ev in events.read() {
         let Ok((tf, mut mv, mut route)) = units.query.get_mut(ev.entity) else { continue };
-        mv.target_position = Some(ev.target_position);
+        let target = clamp_to_map(ev.target_position);
+        mv.target_position = Some(target);
         mv.last_target = mv.target_position;
         *route = Route::Direct;
         let Some(grid) = grid.as_ref() else { continue };
         let start = tf.translation;
-        let is_short_clear = flat_dist(start, ev.target_position) <= LINE_CHECK_RANGE
-            && has_clear_line(&grid.0, start, ev.target_position);
+        let is_short_clear = flat_dist(start, target) <= LINE_CHECK_RANGE
+            && has_clear_line(&grid.0, start, target);
         if is_short_clear {
             continue;
         }
         *route = Route::Pending;
-        let key = grid.0.cell_of(ev.target_position).unwrap_or(IVec2::MIN);
+        let key = grid.0.cell_of(target).unwrap_or(IVec2::MIN);
         orders
             .entry(key)
-            .or_insert_with(|| (ev.target_position, Vec::new()))
+            .or_insert_with(|| (target, Vec::new()))
             .1
-            .push(RouteRequest { entity: ev.entity, start, target: ev.target_position });
+            .push(RouteRequest { entity: ev.entity, start, target });
     }
     let Some(grid) = grid else { return };
     for (goal, requests) in orders.into_values() {
@@ -232,7 +235,7 @@ fn step_unit(tf: &mut Transform, mv: &mut Movement, route: &Route, ctx: &StepCtx
     tf.translation.x += mv.current_velocity.x * ctx.dt;
     tf.translation.z += mv.current_velocity.z * ctx.dt;
     snap_to_terrain(tf, ctx.terrain);
-    clamp_to_map(tf);
+    tf.translation = clamp_to_map(tf.translation);
     false
 }
 
@@ -265,10 +268,8 @@ fn snap_to_terrain(tf: &mut Transform, terrain: &StaticTerrainHeights) {
         terrain.get_height(tf.translation.x, tf.translation.z) + mc::DEFAULT_SPAWN_HEIGHT;
 }
 
-fn clamp_to_map(tf: &mut Transform) {
-    let b = mc::MAP_BOUNDARY;
-    tf.translation.x = tf.translation.x.clamp(-b, b);
-    tf.translation.z = tf.translation.z.clamp(-b, b);
+fn clamp_to_map(pos: Vec3) -> Vec3 {
+    Vec3::new(pos.x.clamp(-EDGE, EDGE), pos.y, pos.z.clamp(-EDGE, EDGE))
 }
 
 /// Flat direction from a stationary unit to its combat target, so it faces what it attacks.

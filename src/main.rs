@@ -20,7 +20,7 @@ use debug::DebugPlugin;
 use entities::LifecyclePlugin;
 use levels::LevelPlugin;
 use rendering::{AnimationPlugin, HoverEffectsPlugin};
-use rts::{CombatPlugin, ConstructionPlugin, CursorManagerPlugin, MovementPlugin, NavigationPlugin, ProductionPlugin, ResourceStatePlugin, SelectionPlugin, TeamsPlugin, UnitCommandsPlugin};
+use rts::{CombatPlugin, ConstructionPlugin, CursorManagerPlugin, GarrisonPlugin, MovementPlugin, NavigationPlugin, ProductionPlugin, ResourceStatePlugin, SelectionPlugin, TeamsPlugin, UnitCommandsPlugin, VictoryPlugin};
 use scene::ScenePlugin;
 use ui::UIPlugin;
 use world::{GridOverlayPlugin, SimpleMaterialPlugin, StaticTerrainPlugin};
@@ -37,6 +37,7 @@ fn main() {
             ..default()
         }))
         .add_plugins((
+            LevelPlugin, // First: the terrain is built from the level.
             SimpleMaterialPlugin,
             StaticTerrainPlugin,
             GridOverlayPlugin,
@@ -61,8 +62,9 @@ fn main() {
             UnitCommandsPlugin,
             UIPlugin,
         ))
-        .add_plugins((ProductionPlugin, AIPlugin, TeamsPlugin, LevelPlugin))
+        .add_plugins((ProductionPlugin, AIPlugin, TeamsPlugin, VictoryPlugin, GarrisonPlugin))
         .add_observer(entities::entity_factory::style_unit_materials)
+        .add_observer(entities::entity_factory::tint_corpse)
         .configure_sets(Update, GameSet::RtsUpdate.before(GameSet::AiGoals))
         .add_systems(Update, apply_deferred
             .after(GameSet::RtsUpdate)
