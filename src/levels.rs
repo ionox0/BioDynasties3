@@ -68,7 +68,7 @@ const LEVELS: [Level; 3] = [
         },
         teams: [Team::Ants, Team::Scorpions, Team::Centipedes],
         player_resources: Stockpile { nectar: 200.0, chitin: 50.0, minerals: 50.0, pheromones: 50.0 },
-        ai: AiProfile { starting_nectar: 120.0, workers: 8, first_attack: 210.0, wave_size: 3, wave_growth: 2 },
+        ai: AiProfile { starting_nectar: 120.0, workers: 8, expand_every: 150.0, first_attack: 210.0, wave_size: 3, wave_growth: 2 },
     },
     Level {
         name: "Rocky Grassland",
@@ -97,7 +97,7 @@ const LEVELS: [Level; 3] = [
         },
         teams: [Team::Mantises, Team::Spiders, Team::Ants],
         player_resources: Stockpile { nectar: 200.0, chitin: 50.0, minerals: 50.0, pheromones: 50.0 },
-        ai: AiProfile { starting_nectar: 160.0, workers: 10, first_attack: 130.0, wave_size: 4, wave_growth: 3 },
+        ai: AiProfile { starting_nectar: 160.0, workers: 10, expand_every: 110.0, first_attack: 130.0, wave_size: 4, wave_growth: 3 },
     },
     Level {
         name: "Dirt",
@@ -126,7 +126,7 @@ const LEVELS: [Level; 3] = [
         },
         teams: [Team::Bees, Team::Flies, Team::Dragonflies],
         player_resources: Stockpile { nectar: 200.0, chitin: 50.0, minerals: 50.0, pheromones: 50.0 },
-        ai: AiProfile { starting_nectar: 200.0, workers: 14, first_attack: 90.0, wave_size: 5, wave_growth: 4 },
+        ai: AiProfile { starting_nectar: 200.0, workers: 10, expand_every: 110.0, first_attack: 90.0, wave_size: 5, wave_growth: 4 },
     },
 ];
 

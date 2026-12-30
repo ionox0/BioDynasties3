@@ -1,15 +1,16 @@
 //! Building placement UI.
 //!
 //! Enter placement mode via hotkeys (N/B) or `StartPlacementEvent`.
-//! Preview mesh snaps to terrain height and turns red on impassable hills.
-//! Left-click commits only on passable terrain; Escape/right-click cancels.
+//! Preview mesh snaps to terrain height and turns red on impassable hills and near enemy buildings.
+//! Left-click commits only where building is allowed; Escape/right-click cancels.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use crate::ai::USER_ID;
 use crate::core::components::BuildingType;
 use crate::core::resources::Stockpiles;
 use crate::rts::cursor_manager::CursorState;
-use crate::entities::entity_factory::EntityFactory;
+use crate::rts::construction::{BuildRules, SpawnBuildingEvent};
 use crate::world::static_terrain::StaticTerrainHeights;
 
 // ─── Events ──────────────────────────────────────────────────────────────────
@@ -120,16 +121,16 @@ fn update_preview_position(
     tf.translation = Vec3::new(p.x, terrain.get_height(p.x, p.z), p.z);
 }
 
-/// Colors the preview green (passable) or red (impassable hill).
+/// Colors the preview green where building is allowed and red elsewhere.
 fn update_preview_validity(
     placement: Res<BuildingPlacement>,
     cursor: Res<CursorState>,
-    terrain: Res<StaticTerrainHeights>,
+    rules: BuildRules,
     mut preview_q: Query<(&PlacementPreview, &mut MeshMaterial3d<StandardMaterial>)>,
 ) {
     let Some(entity) = placement.preview_entity else { return };
     let Ok((preview, mut mat)) = preview_q.get_mut(entity) else { return };
-    let valid = terrain.is_passable(cursor.world_position.x, cursor.world_position.z);
+    let valid = rules.allow(USER_ID, cursor.world_position);
     mat.0 = if valid { preview.valid.clone() } else { preview.invalid.clone() };
 }
 
@@ -145,21 +146,22 @@ fn handle_placement_cancel(
     }
 }
 
-/// What committing a placement needs: the player's stockpile to pay, terrain to place on, and a spawner.
+/// What ordering a building needs: the stockpiles to check the price against, the rules, and the order itself.
 #[derive(SystemParam)]
-pub(crate) struct BuildingConstruction<'w, 's> {
+pub(crate) struct BuildingOrders<'w, 's> {
     commands: Commands<'w, 's>,
-    asset_server: Res<'w, AssetServer>,
-    stockpiles: ResMut<'w, Stockpiles>,
+    stockpiles: Res<'w, Stockpiles>,
+    rules: BuildRules<'w, 's>,
     terrain: Res<'w, StaticTerrainHeights>,
+    spawns: EventWriter<'w, SpawnBuildingEvent>,
 }
 
-/// Left-click commits placement on passable terrain, deducting the cost.
+/// Left-click orders the building if it is allowed there and affordable.
 fn handle_placement_commit(
     mouse: Res<ButtonInput<MouseButton>>,
     cursor: Res<CursorState>,
     mut placement: ResMut<BuildingPlacement>,
-    mut construction: BuildingConstruction,
+    mut orders: BuildingOrders,
 ) {
     // Skip the same frame placement mode was activated (prevents double-fire from UI button click).
     if placement.skip_first_click {
@@ -173,18 +175,13 @@ fn handle_placement_commit(
         return;
     }
     let pos = cursor.world_position;
-    if !construction.terrain.is_passable(pos.x, pos.z) {
+    let can_afford = orders.stockpiles.0.get(&USER_ID).is_some_and(|stockpile| stockpile.nectar >= building_type.build_cost_nectar());
+    if !can_afford || !orders.rules.allow(USER_ID, pos) {
         return;
     }
-    let cost = building_type.build_cost_nectar();
-    let stockpile = construction.stockpiles.get_or_insert_mut(1);
-    if stockpile.nectar < cost {
-        return;
-    }
-    stockpile.nectar -= cost;
-    let site = Vec3::new(pos.x, construction.terrain.get_height(pos.x, pos.z), pos.z);
-    EntityFactory::spawn_building(&mut construction.commands, &construction.asset_server, building_type.clone(), site, 1);
-    cancel_placement(&mut construction.commands, &mut placement);
+    let position = Vec3::new(pos.x, orders.terrain.get_height(pos.x, pos.z), pos.z);
+    orders.spawns.send(SpawnBuildingEvent { building_type: building_type.clone(), position, player_id: USER_ID });
+    cancel_placement(&mut orders.commands, &mut placement);
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────

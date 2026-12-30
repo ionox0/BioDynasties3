@@ -4,7 +4,6 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use crate::core::components::ResourceSource;
-use crate::core::resources::Stockpiles;
 use crate::rts::resource::events::SetTargetResourceEvent;
 use crate::rts::movement::events::MovementTargetEvent;
 use crate::rts::production::QueueProductionEvent;
@@ -29,7 +28,6 @@ pub struct AiGoalWriters<'w> {
 pub fn goal_executor(
     mut goals: ResMut<GoalQueue>,
     mut writers: AiGoalWriters,
-    mut stockpiles: ResMut<Stockpiles>,
     resources: Query<&ResourceSource>,
 ) {
     for goal in goals.0.drain(..) {
@@ -54,16 +52,11 @@ pub fn goal_executor(
                 writers.release_garrison.send(ReleaseGarrisonEvent { building: *building });
             }
             UnifiedGoal::BuildBuilding { building_type, position, player_id } => {
-                let cost = building_type.build_cost_nectar();
-                let stockpile = stockpiles.get_or_insert_mut(*player_id);
-                if stockpile.nectar >= cost {
-                    stockpile.nectar -= cost;
-                    writers.spawn_building.send(SpawnBuildingEvent {
-                        building_type: building_type.clone(),
-                        position: *position,
-                        player_id: *player_id,
-                    });
-                }
+                writers.spawn_building.send(SpawnBuildingEvent {
+                    building_type: building_type.clone(),
+                    position: *position,
+                    player_id: *player_id,
+                });
             }
         }
     }

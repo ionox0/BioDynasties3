@@ -65,6 +65,7 @@ fn main() {
         .add_plugins((ProductionPlugin, AIPlugin, TeamsPlugin, VictoryPlugin, GarrisonPlugin))
         .add_observer(entities::entity_factory::style_unit_materials)
         .add_observer(entities::entity_factory::tint_corpse)
+        .add_observer(entities::entity_factory::add_building_model)
         .configure_sets(Update, GameSet::RtsUpdate.before(GameSet::AiGoals))
         .add_systems(Update, apply_deferred
             .after(GameSet::RtsUpdate)

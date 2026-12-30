@@ -92,10 +92,12 @@ fn derive_animation_state(movement: Option<&Movement>, state: Option<&UnitState>
     // Only corpses can't move.
     let Some(movement) = movement else { return AnimationState::Death };
 
+    let is_walking = movement.current_velocity.length() > 0.1;
     if let Some(us) = state {
         match us {
             UnitState::InCombat => return AnimationState::Attacking,
             UnitState::Gathering => return AnimationState::Gathering,
+            UnitState::Constructing if !is_walking => return AnimationState::Gathering,
             UnitState::MovingToResource | UnitState::ReturningToBase => {
                 return AnimationState::Walking;
             }
@@ -104,7 +106,7 @@ fn derive_animation_state(movement: Option<&Movement>, state: Option<&UnitState>
         }
     }
 
-    if movement.current_velocity.length() > 0.1 { AnimationState::Walking } else { AnimationState::Idle }
+    if is_walking { AnimationState::Walking } else { AnimationState::Idle }
 }
 
 /// Loops `index`, resuming it if already active. A newly started clip gets a random

@@ -6,21 +6,32 @@ use rand::seq::IteratorRandom;
 use rand::Rng;
 use crate::ai::goals::types::{GoalQueue, UnifiedGoal};
 use crate::ai::USER_ID;
-use crate::core::components::{Building, BuildingType, ProductionQueue, ResourceGatherer, RTSUnit, Team};
+use crate::core::components::{Building, BuildingType, ProductionQueue, ResourceGatherer, ResourceSource, ResourceType, RTSUnit, Team};
 use crate::core::constants::movement::TERRAIN_SIZE;
 use crate::core::resources::{PlayerTeams, Stockpile, Stockpiles};
 use crate::levels::Level;
+use crate::rts::construction::BuildRules;
 use crate::world::building_grid::BuildingGrid;
 use crate::world::static_terrain::StaticTerrainHeights;
 
 /// Distance from the Queen at which new buildings are placed.
 const BUILDING_DISTANCE: f32 = 280.0;
+/// Nurseries farther than this from the Queen are expansions.
+const HOME_RADIUS: f32 = 420.0;
+/// An expansion goes to nectar this far from every other Nursery and Queen, and stands this close to it.
+const EXPANSION_SPACING: f32 = 550.0;
+const EXPANSION_GAP: f32 = 80.0;
+/// Extra workers each expansion supports.
+const EXPANSION_WORKERS: usize = 4;
 /// A building with this many units queued has enough to do.
 const FULL_QUEUE: usize = 2;
 
 #[derive(SystemParam)]
 pub(crate) struct Economy<'w, 's> {
     level: Res<'w, Level>,
+    time: Res<'w, Time>,
+    rules: BuildRules<'w, 's>,
+    sources: Query<'w, 's, (&'static ResourceSource, &'static Transform)>,
     teams: Res<'w, PlayerTeams>,
     stockpiles: Res<'w, Stockpiles>,
     terrain: Res<'w, StaticTerrainHeights>,
@@ -44,18 +55,31 @@ pub(crate) fn spend_nectar(mut goals: ResMut<GoalQueue>, economy: Economy) {
 }
 
 impl Economy<'_, '_> {
-    /// Workers first, then somewhere to raise fighters, then fighters, adding buildings when all are busy.
-    /// Returns `None` to save up.
+    /// Workers first, then any expansion that is due, then the army. Returns `None` to save up.
     fn next_purchase(&self, player_id: u8, team: Team) -> Option<UnifiedGoal> {
-        let &Stockpile { nectar, chitin, .. } = self.stockpiles.0.get(&player_id)?;
+        let &Stockpile { nectar, .. } = self.stockpiles.0.get(&player_id)?;
         let queen = self.least_busy(player_id, BuildingType::Queen)?;
         let workers = self.workers.iter().filter(|unit| unit.player_id == player_id).count();
-        if workers + queen.queued < self.level.ai.workers {
+        let expansions = self.expansions(player_id, queen.position);
+        if workers + queen.queued < self.level.ai.workers + expansions * EXPANSION_WORKERS {
             let unit_type = team.workers().choose(&mut rand::thread_rng())?;
             let can_buy = queen.queued < FULL_QUEUE && nectar >= unit_type.build_cost_nectar();
             return can_buy.then_some(UnifiedGoal::BuildUnit { building: queen.entity, unit_type, player_id });
         }
 
+        let is_due = (expansions + 1) as f32 * self.level.ai.expand_every <= self.time.elapsed_secs();
+        if let Some(position) = self.expansion_site(player_id, queen.position).filter(|_| is_due) {
+            let building_type = BuildingType::Nursery;
+            let can_buy = nectar >= building_type.build_cost_nectar();
+            return can_buy.then_some(UnifiedGoal::BuildBuilding { building_type, position, player_id });
+        }
+
+        self.next_army_purchase(player_id, team, queen.position)
+    }
+
+    /// Somewhere to raise fighters, then fighters, adding buildings when all are busy.
+    fn next_army_purchase(&self, player_id: u8, team: Team, queen: Vec3) -> Option<UnifiedGoal> {
+        let &Stockpile { nectar, chitin, .. } = self.stockpiles.0.get(&player_id)?;
         let options = team.military().filter(|unit| chitin >= unit.build_cost_chitin());
         let unit_type = options.clone().choose(&mut rand::thread_rng())?;
         let building_type = unit_type.required_building();
@@ -65,8 +89,8 @@ impl Economy<'_, '_> {
                 let dearest = options.map(|unit| unit.build_cost_nectar()).fold(0.0, f32::max);
                 (nectar >= dearest).then_some(UnifiedGoal::BuildUnit { building: producer.entity, unit_type, player_id })
             }
-            _ if nectar >= building_type.build_cost_nectar() => {
-                let position = self.building_site(queen.position)?;
+            _ if nectar >= building_type.build_cost_nectar() && !self.is_constructing(player_id, &building_type) => {
+                let position = self.building_site(queen).filter(|site| self.rules.allow(player_id, *site))?;
                 Some(UnifiedGoal::BuildBuilding { building_type, position, player_id })
             }
             _ => None,
@@ -78,6 +102,33 @@ impl Economy<'_, '_> {
             .filter(|(_, b, ..)| b.player_id == player_id && b.is_complete && b.building_type == building_type)
             .map(|(entity, _, queue, tf)| Producer { entity, position: tf.translation, queued: queue.queued.len() })
             .min_by_key(|producer| producer.queued)
+    }
+
+    fn is_constructing(&self, player_id: u8, building_type: &BuildingType) -> bool {
+        self.buildings.iter().any(|(_, b, ..)| b.player_id == player_id && !b.is_complete && b.building_type == *building_type)
+    }
+
+    /// Where workers of a player can deliver, now or once construction ends.
+    fn dropoffs(&self, player_id: u8) -> impl Iterator<Item = Vec3> + '_ {
+        self.buildings.iter()
+            .filter(move |(_, b, ..)| b.player_id == player_id && b.building_type != BuildingType::WarriorChamber)
+            .map(|(.., tf)| tf.translation)
+    }
+
+    /// How many expansions a player has.
+    fn expansions(&self, player_id: u8, queen: Vec3) -> usize {
+        self.dropoffs(player_id).filter(|dropoff| dropoff.distance(queen) > HOME_RADIUS).count()
+    }
+
+    /// A spot beside the nectar nearest the Queen that is out of reach of the player's other buildings.
+    fn expansion_site(&self, player_id: u8, queen: Vec3) -> Option<Vec3> {
+        self.sources.iter()
+            .filter(|(source, _)| source.resource_type == ResourceType::Nectar)
+            .map(|(_, tf)| tf.translation)
+            .filter(|nectar| self.dropoffs(player_id).all(|dropoff| dropoff.distance(*nectar) > EXPANSION_SPACING))
+            .filter_map(|nectar| self.building_grid.find_clear_position(nectar + (queen - nectar).normalize() * EXPANSION_GAP, &self.terrain))
+            .filter(|site| self.rules.allow(player_id, *site))
+            .min_by(|a, b| a.distance(queen).total_cmp(&b.distance(queen)))
     }
 
     /// A clear spot in a random direction from the Queen.

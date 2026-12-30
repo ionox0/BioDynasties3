@@ -1,23 +1,33 @@
 use bevy::prelude::*;
 use super::types::{BuildingType, UnitType};
 
-// Owned by: ConstructionPlugin (apply_construction_progress)
+// Owned by: ConstructionPlugin (construct_buildings)
 #[derive(Component, Debug, Clone)]
 #[require(Garrison)]
 pub struct Building {
     pub player_id: u8,
     pub building_type: BuildingType,
-    pub construction_progress: f32,
-    pub max_construction: f32,
+    /// How much of it is built, from 0 to 1.
+    pub progress: f32,
+    /// Unfinished buildings can't do anything.
     pub is_complete: bool,
 }
 
-// Owned by: ConstructionPlugin (construction_system)
-#[derive(Component, Debug, Clone)]
-pub struct Constructor {
-    pub build_speed: f32,
-    pub current_target: Option<Entity>,
+impl Building {
+    /// Fraction of its max health that a new site has. The rest comes with construction.
+    pub const SITE_HEALTH: f32 = 0.1;
+
+    /// Model scale, which grows during construction.
+    pub fn scale(&self) -> f32 {
+        const SITE_SCALE: f32 = 0.35;
+        self.building_type.scale() * SITE_SCALE.lerp(1.0, self.progress)
+    }
 }
+
+/// The site a worker is constructing, or on its way to.
+// Owned by: ConstructionPlugin (call_builders, take_build_orders, construct_buildings)
+#[derive(Component, Debug, Clone, Copy)]
+pub struct Constructor(pub Entity);
 
 /// Units hiding inside a building.
 // Owned by: GarrisonPlugin (enter_buildings, empty_garrisons, convert_to_new_team)

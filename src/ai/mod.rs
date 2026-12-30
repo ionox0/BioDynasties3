@@ -30,11 +30,13 @@ pub const USER_ID: u8 = 1;
 #[derive(Debug, Clone, Copy)]
 pub struct AiProfile {
     pub starting_nectar: f32,
-    /// Workers to have before spending on an army, and to replace when lost.
+    /// Workers to have before spending on an army, and to replace when lost. Each expansion adds more.
     pub workers: usize,
+    /// Seconds between expansions: Nurseries built by distant nectar.
+    pub expand_every: f32,
     /// Seconds before the first wave sets off.
     pub first_attack: f32,
-    /// Units in the first wave.
+    /// Units in the first wave, or more if the army is large.
     pub wave_size: usize,
     /// Extra units in each following wave.
     pub wave_growth: usize,

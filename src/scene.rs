@@ -49,7 +49,7 @@ fn spawn_bases(
         let Some(team) = teams.0.get(&player_id) else { continue };
 
         let base_pos = Vec3::new(spawn.x, terrain.get_height(spawn.x, spawn.z), spawn.z);
-        EntityFactory::spawn_building(&mut commands, &asset_server, BuildingType::Queen, base_pos, player_id);
+        EntityFactory::spawn_building(&mut commands, BuildingType::Queen, base_pos, player_id, true);
 
         for (offset, worker) in [(90.0, 0.0), (90.0, 40.0), (130.0, 0.0)].into_iter().zip(team.workers().cycle()) {
             let (x, z) = (base_pos.x - spawn.x.signum() * offset.0, base_pos.z + offset.1);

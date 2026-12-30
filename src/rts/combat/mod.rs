@@ -6,7 +6,7 @@
 //! |----------------------|-----------------------------|
 //! | `Combat.target`      | `combat_target_handler`     |
 //! | `Combat.is_attacking`| `combat_execution_system`   |
-//! | `RTSHealth`          | `damage_resolution_system`  |
+//! | `RTSHealth`          | `damage_resolution_system`, `apply_healing`, `health_regen_system` |
 //! | `Dying`              | `damage_resolution_system`  |
 //! | `CombatState`        | `update_combat_states`      |
 //!
@@ -34,7 +34,8 @@
 //! damage_resolution_system (DamageEvent → RTSHealth, DeathEvent)
 //! retaliate_on_attack      (DamageEvent → CombatTargetEvent for the victim)
 //! return_to_post           (idle helpers → MovementTargetEvent back to their Post)
-//! call_for_help            (DamageEvent → CombatTargetEvent for its idle neighbours)
+//! call_for_help            (DamageEvent → CombatTargetEvent for its idle neighbours, spread over the enemies there)
+//! apply_healing            (HealEvent → RTSHealth)
 //! health_regen_system
 //! death_system             (DeathEvent → corpse or despawn, clear targets)
 //! ```
@@ -44,13 +45,14 @@ pub mod garrison;
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use bevy::utils::HashMap;
 use rand::Rng;
 use crate::core::components::*;
 use crate::core::GameSet;
 use crate::core::proximity_grid::ProximityGrid;
 use crate::rts::movement::events::{MovementTargetEvent, StopMovementEvent};
 use crate::rts::resource::GatheringState;
-use self::events::{CombatStopEvent, CombatTargetEvent, DamageEvent, DeathEvent};
+use self::events::{CombatStopEvent, CombatTargetEvent, DamageEvent, DeathEvent, HealEvent};
 
 #[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
 pub(crate) struct CombatSet;
@@ -115,6 +117,8 @@ pub(crate) struct MortalUnits<'w, 's> {
 #[derive(SystemParam)]
 pub(crate) struct Defenders<'w, 's> {
     query: Query<'w, 's, (Entity, &'static RTSUnit, &'static UnitState, &'static Transform, Has<Post>), IsFighter>,
+    /// Everyone who can fight, on any side.
+    combatants: Query<'w, 's, (Entity, &'static RTSUnit, &'static Transform, &'static Combat), CanFight>,
 }
 
 /// Fighters that went to help others.
@@ -126,7 +130,7 @@ pub(crate) struct Helpers<'w, 's> {
 /// Everything that makes a unit act alive. Removed on death, leaving just the model.
 type LivingComponents = (
     RTSUnit, Position, Movement, Route, Climbing, ProximityCellTracker, Selectable,
-    RTSHealth, Combat, CombatState, Post, Entering, UnitState, ResourceGatherer, GatheringState,
+    RTSHealth, Combat, CombatState, Post, Entering, UnitState, (ResourceGatherer, GatheringState, Constructor),
 );
 
 /// Units that just gained a `Combat` component.
@@ -153,6 +157,8 @@ pub(crate) mod cc {
     pub const VISION_RANGE: f32 = 120.0;
     /// Units give up on a target that gets this much farther away than the closest they came to it.
     pub const PURSUIT_RANGE: f32 = 40.0;
+    /// Units pass over a target for one this much farther away per unit already on it.
+    pub const CROWDING: f32 = 40.0;
     /// Idle fighters this close to a unit or building under attack come to its aid.
     pub const HELP_RANGE: f32 = 500.0;
     /// Helpers this close to their post count as back.
@@ -190,6 +196,26 @@ impl TargetGrid {
     }
 }
 
+/// How many units are on each target.
+#[derive(Default)]
+struct Crowds(HashMap<Entity, u32>);
+
+impl Crowds {
+    fn join(&mut self, target: Entity) {
+        *self.0.entry(target).or_default() += 1;
+    }
+
+    /// Picks the nearest enemy, passing over those that already have units on them, and joins it.
+    fn pick(&mut self, from: Vec3, enemies: impl Iterator<Item = (Entity, Vec3)>) -> Option<Entity> {
+        let cost = |(entity, pos): &(Entity, Vec3)| {
+            from.distance(*pos) + cc::CROWDING * self.0.get(entity).copied().unwrap_or(0) as f32
+        };
+        let (target, _) = enemies.min_by(|a, b| cost(a).total_cmp(&cost(b)))?;
+        self.join(target);
+        Some(target)
+    }
+}
+
 // ─── Plugin ──────────────────────────────────────────────────────────────────
 
 pub struct CombatPlugin;
@@ -199,6 +225,7 @@ impl Plugin for CombatPlugin {
         app.init_resource::<TargetGrid>()
             .add_event::<DamageEvent>()
             .add_event::<DeathEvent>()
+            .add_event::<HealEvent>()
             .add_event::<CombatTargetEvent>()
             .add_event::<CombatStopEvent>()
             .add_systems(
@@ -212,6 +239,7 @@ impl Plugin for CombatPlugin {
                     retaliate_on_attack,
                     return_to_post, // Before the call, or new helpers would count as already back.
                     call_for_help,
+                    apply_healing,
                     health_regen_system,
                     death_system,
                 )
@@ -287,6 +315,13 @@ fn target_management_system(
         target_grid.0.update_item(entity, transform.translation, (transform.translation, unit.player_id));
     }
 
+    // Idle units choose again below, so only the others count.
+    let mut crowds = Crowds::default();
+    for (_, combat, _, _, activity) in combatants.query.iter() {
+        let Some(target) = combat.target.filter(|_| !is_idle(activity)) else { continue };
+        crowds.join(target);
+    }
+
     for (_, mut combat, transform, unit, activity) in combatants.query.iter_mut() {
         if let Some(target) = combat.target {
             if alive.query.get(target).is_err() {
@@ -297,23 +332,22 @@ fn target_management_system(
             continue;
         }
         // Only auto-acquire from idle — respect active player move orders.
-        let is_idle = activity.is_none_or(|a| *a == UnitState::Idle);
-        if !is_idle {
+        if !is_idle(activity) {
             continue;
         }
         let nearby = target_grid.query_nearby(transform.translation, cc::VISION_RANGE);
         let escaped = combat.escaped.filter(|(_, when)| now - when < cc::PURSUIT_REST).map(|(entity, _)| entity);
         combat.closest_approach = f32::INFINITY;
-        combat.target = nearby
+        let enemies = nearby
             .into_iter()
             .filter(|(entity, _, pid)| *pid != unit.player_id && Some(*entity) != escaped)
-            .min_by(|(_, pa, _), (_, pb, _)| {
-                transform.translation.distance(*pa)
-                    .partial_cmp(&transform.translation.distance(*pb))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .map(|(e, _, _)| e);
+            .map(|(entity, pos, _)| (entity, pos));
+        combat.target = crowds.pick(transform.translation, enemies);
     }
+}
+
+fn is_idle(activity: Option<&UnitState>) -> bool {
+    activity.is_none_or(|state| *state == UnitState::Idle)
 }
 
 // ─── Execution & damage ──────────────────────────────────────────────────────
@@ -403,6 +437,13 @@ fn damage_resolution_system(
 
 // ─── Regeneration & death ────────────────────────────────────────────────────
 
+fn apply_healing(mut events: EventReader<HealEvent>, mut living: HealthyUnits) {
+    for event in events.read() {
+        let Ok((_, mut health)) = living.query.get_mut(event.entity) else { continue };
+        health.current = (health.current + health.max * event.fraction).min(health.max);
+    }
+}
+
 /// Regenerates health for units not in active combat after a delay.
 fn health_regen_system(
     mut health_q: Query<(&mut RTSHealth, Option<&UnitState>)>,
@@ -469,7 +510,7 @@ fn apply_armor(base: f32, armor: f32, damage_type: &DamageType) -> f32 {
 
 
 /// When a unit takes damage, immediately retarget the attacker. Gatherers go back to work afterwards,
-/// and keep going if the player is moving them, so they can be pulled out of danger.
+/// and keep going if they are on the move or building, so they can be pulled out of danger.
 /// Units already in combat don't step toward it; the attack loop moves them if it's out of range.
 fn retaliate_on_attack(
     mut damage_events: EventReader<DamageEvent>,
@@ -478,7 +519,7 @@ fn retaliate_on_attack(
 ) {
     for ev in damage_events.read() {
         let Ok((state, is_gatherer)) = retaliators.query.get(ev.target) else { continue };
-        if is_gatherer && *state == UnitState::Moving {
+        if is_gatherer && matches!(state, UnitState::Moving | UnitState::Constructing) {
             continue;
         }
         let move_to_range = *state != UnitState::InCombat;
@@ -486,7 +527,7 @@ fn retaliate_on_attack(
     }
 }
 
-/// Sends idle fighters near a unit or building under attack after its attacker.
+/// Sends idle fighters near a unit or building under attack to fight its attacker and the enemies around it.
 /// Answers one hit per frame: helpers only count as busy once their orders are carried out.
 fn call_for_help(
     mut damage_events: EventReader<DamageEvent>,
@@ -495,13 +536,22 @@ fn call_for_help(
     mut target_events: EventWriter<CombatTargetEvent>,
     mut commands: Commands,
 ) {
-    let call = damage_events.read().find_map(|ev| Some((ev.attacker, victims.get(ev.target).ok()?)));
-    let Some((target, (victim, victim_tf))) = call else { return };
+    let call = damage_events.read().find_map(|ev| Some((victims.get(ev.attacker).ok()?, victims.get(ev.target).ok()?)));
+    let Some(((_, attacker_tf), (victim, victim_tf))) = call else { return };
+    let enemies: Vec<_> = defenders.combatants.iter()
+        .filter(|(_, unit, tf, _)| unit.player_id != victim.player_id && tf.translation.distance(attacker_tf.translation) <= cc::VISION_RANGE)
+        .map(|(entity, _, tf, _)| (entity, tf.translation))
+        .collect();
+    let mut crowds = Crowds::default();
+    defenders.combatants.iter().filter_map(|(_, _, _, combat)| combat.target).for_each(|target| crowds.join(target));
+
     for (helper, unit, state, tf, has_post) in &defenders.query {
         let is_near = tf.translation.distance(victim_tf.translation) <= cc::HELP_RANGE;
-        if unit.player_id != victim.player_id || *state != UnitState::Idle || !is_near {
+        let has_target = defenders.combatants.get(helper).is_ok_and(|(_, _, _, combat)| combat.target.is_some());
+        if unit.player_id != victim.player_id || *state != UnitState::Idle || !is_near || has_target {
             continue;
         }
+        let Some(target) = crowds.pick(tf.translation, enemies.iter().copied()) else { return };
         target_events.send(CombatTargetEvent { attacker: helper, target, move_to_range: true });
         if !has_post {
             commands.entity(helper).insert(Post(tf.translation));
@@ -538,7 +588,7 @@ fn update_combat_states(
 ) {
     let now = time.elapsed_secs();
     for (mut state, combat, movement, mut unit_state) in units.query.iter_mut() {
-        if is_gathering_or_moving_state(&unit_state) {
+        if is_busy_elsewhere(&unit_state) {
             continue;
         }
         let new_state = derive_combat_state(combat, movement, &alive_transforms.query);
@@ -550,7 +600,7 @@ fn update_combat_states(
     }
 }
 
-fn is_gathering_or_moving_state(state: &UnitState) -> bool {
+fn is_busy_elsewhere(state: &UnitState) -> bool {
     matches!(
         state,
         UnitState::Moving
@@ -558,6 +608,7 @@ fn is_gathering_or_moving_state(state: &UnitState) -> bool {
             | UnitState::Gathering
             | UnitState::ReturningToBase
             | UnitState::DeliveringResources
+            | UnitState::Constructing
     )
 }
 

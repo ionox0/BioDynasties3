@@ -169,6 +169,15 @@ impl BuildingType {
         self.collision_radius() + 34.0
     }
 
+    /// Seconds for one worker to construct this building.
+    pub fn construction_time(&self) -> f32 {
+        match self {
+            BuildingType::Queen          => 45.0,
+            BuildingType::Nursery        => 20.0,
+            BuildingType::WarriorChamber => 30.0,
+        }
+    }
+
     /// Nectar cost to place this building.
     pub fn build_cost_nectar(&self) -> f32 {
         match self {

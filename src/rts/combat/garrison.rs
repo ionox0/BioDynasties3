@@ -66,8 +66,8 @@ fn send_to_garrison(
     mut orders: GarrisonOrders,
 ) {
     for &GarrisonEvent { unit, building } in events.read() {
-        let Ok((_, tf)) = buildings.get(building) else { continue };
-        if !units.query.contains(unit) {
+        let Ok((building_data, tf)) = buildings.get(building) else { continue };
+        if !building_data.is_complete || !units.query.contains(unit) {
             continue;
         }
         orders.combat_stops.send(CombatStopEvent { entity: unit });

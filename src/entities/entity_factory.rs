@@ -8,6 +8,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::scene::SceneInstanceReady;
 use bevy::utils::HashMap;
 use crate::core::components::*;
+use crate::core::resources::PlayerTeams;
 use crate::core::unit_stats;
 use crate::rendering::hover_effects::OriginalMaterial;
 
@@ -65,31 +66,29 @@ impl EntityFactory {
         entity.id()
     }
 
-    /// Spawn a building at the given position for the given player.
+    /// Spawn a building, or the site of an unfinished one, at the given position for the given player.
     pub fn spawn_building(
         commands: &mut Commands,
-        asset_server: &AssetServer,
         building_type: BuildingType,
         position: Vec3,
         player_id: u8,
+        is_complete: bool,
     ) -> Entity {
         let (health, armor) = building_toughness(&building_type);
-        let model_path = building_model_path(&building_type);
+        let building = Building {
+            player_id,
+            building_type: building_type.clone(),
+            progress: if is_complete { 1.0 } else { 0.0 },
+            is_complete,
+        };
 
         let mut entity = commands.spawn((
-            SceneRoot(asset_server.load(model_path)),
-            Transform::from_translation(position).with_scale(Vec3::splat(building_type.scale())),
+            Transform::from_translation(position).with_scale(Vec3::splat(building.scale())),
             RTSUnit { player_id, unit_type: None },
             Position { translation: position },
-            Building {
-                player_id,
-                building_type: building_type.clone(),
-                construction_progress: 100.0,
-                max_construction: 100.0,
-                is_complete: true,
-            },
+            building,
             RTSHealth {
-                current: health,
+                current: if is_complete { health } else { health * Building::SITE_HEALTH },
                 max: health,
                 armor,
                 regeneration_rate: 0.0,
@@ -219,10 +218,24 @@ fn unit_model_path(unit_type: &UnitType) -> String {
     format!("models/insects/v2/{file}_v2.glb#Scene0")
 }
 
-fn building_model_path(building_type: &BuildingType) -> &'static str {
-    match building_type {
-        BuildingType::Queen => "models/objects/queen_mound.glb#Scene0",
-        BuildingType::Nursery => "models/objects/anthill.glb#Scene0",
-        BuildingType::WarriorChamber => "models/objects/anthill.glb#Scene0",
-    }
+/// Gives a new building the model its owner's team uses.
+pub(crate) fn add_building_model(
+    trigger: Trigger<OnAdd, Building>,
+    mut commands: Commands,
+    buildings: Query<&Building>,
+    teams: Res<PlayerTeams>,
+    asset_server: Res<AssetServer>,
+) {
+    let Ok(building) = buildings.get(trigger.entity()) else { return };
+    let Some(&team) = teams.0.get(&building.player_id) else { return };
+    commands.entity(trigger.entity()).insert(building_model(&asset_server, &building.building_type, team));
+}
+
+pub(crate) fn building_model(asset_server: &AssetServer, building_type: &BuildingType, team: Team) -> SceneRoot {
+    SceneRoot(asset_server.load(match (building_type, team) {
+        (BuildingType::Queen, Team::Ants) => "models/objects/ant_cathedral.glb#Scene0",
+        (BuildingType::Queen, Team::Spiders) => "models/objects/spider_den.glb#Scene0",
+        (BuildingType::Queen, _) => "models/objects/queen_mound.glb#Scene0",
+        (BuildingType::Nursery | BuildingType::WarriorChamber, _) => "models/objects/anthill.glb#Scene0",
+    }))
 }

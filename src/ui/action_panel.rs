@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use crate::core::components::{Building, BuildingType, Garrison, ProductionQueue, Selectable, UnitType};
 use crate::core::resources::PlayerTeams;
 use crate::rts::combat::garrison::ReleaseGarrisonEvent;
+use crate::rts::construction::ConstructionCompletedEvent;
 use crate::rts::production::QueueProductionEvent;
 use crate::ui::placement::StartPlacementEvent;
 
@@ -56,7 +57,7 @@ pub(crate) struct ActionPanelSections<'w, 's> {
 
 #[derive(SystemParam)]
 struct SelectedBuildingQueue<'w, 's> {
-    query: Query<'w, 's, (Entity, &'static Selectable, &'static ProductionQueue), With<Building>>,
+    query: Query<'w, 's, (&'static Building, &'static Selectable, &'static ProductionQueue)>,
 }
 
 // ─── Components ───────────────────────────────────────────────────────────────
@@ -271,19 +272,21 @@ fn handle_build_buttons(
     }
 }
 
-/// Rebuilds unit buttons whenever any building's selection state, a team, or the selected building's garrison changes.
+/// Rebuilds unit buttons whenever any building's selection state, a team, or the selected building's garrison changes,
+/// or a building is finished.
 fn update_units_section(
     mut commands: Commands,
     section: ActionPanelSections,
-    (changed, garrisons): (ChangedSelectionBuildings, ChangedGarrisons),
+    (changed, garrisons, mut completed): (ChangedSelectionBuildings, ChangedGarrisons, EventReader<ConstructionCompletedEvent>),
     all_buildings: AllBuildings,
     teams: Res<PlayerTeams>,
 ) {
     let is_garrison_changed = garrisons.query.iter().any(|selectable| selectable.is_selected);
-    if changed.query.is_empty() && !teams.is_changed() && !is_garrison_changed { return; }
+    let is_any_completed = completed.read().count() > 0;
+    if changed.query.is_empty() && !teams.is_changed() && !is_garrison_changed && !is_any_completed { return; }
     let Ok(section_entity) = section.query.get_single() else { return };
     commands.entity(section_entity).despawn_descendants();
-    let Some((building_entity, building, garrison, _)) = all_buildings.query.iter().find(|(.., sel)| sel.is_selected) else {
+    let Some((building_entity, building, garrison, _)) = all_buildings.query.iter().find(|(_, building, _, sel)| sel.is_selected && building.is_complete) else {
         return;
     };
     let Some(team) = teams.0.get(&building.player_id) else { return };
@@ -330,11 +333,13 @@ fn update_queue_display(
 ) {
     let Ok(mut text) = display_q.query.get_single_mut() else { return };
     let selected = buildings.query.iter().find(|(_, sel, _)| sel.is_selected);
-    if let Some((_, _, queue)) = selected {
-        *text = Text::new(format_queue(queue));
-    } else {
-        *text = Text::new("");
-    }
+    **text = match selected {
+        Some((building, ..)) if !building.is_complete => {
+            format!("Under construction ({:.0}%): right-click it with workers to build", building.progress * 100.0)
+        }
+        Some((.., queue)) => format_queue(queue),
+        None => String::new(),
+    };
 }
 
 fn format_queue(queue: &ProductionQueue) -> String {

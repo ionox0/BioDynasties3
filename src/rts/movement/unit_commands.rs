@@ -13,6 +13,7 @@ use crate::core::GameSet;
 use crate::core::constants::ui::*;
 use crate::rts::combat::events::{CombatStopEvent, CombatTargetEvent};
 use crate::rts::combat::garrison::GarrisonEvent;
+use crate::rts::construction::BuildEvent;
 use crate::rts::cursor_manager::CursorState;
 use crate::world::static_terrain::StaticTerrainHeights;
 use crate::rts::resource::events::{ClearTargetResourceEvent, ResetCargoEvent, SetTargetResourceEvent};
@@ -36,6 +37,7 @@ type OrderableUnitData = (Entity, &'static Selectable, Option<&'static ResourceG
 struct CommandTargets<'w, 's> {
     selectables: Query<'w, 's, OrderableUnitData, With<RTSUnit>>,
     units: Query<'w, 's, &'static RTSUnit>,
+    buildings: Query<'w, 's, &'static Building>,
     resources: Query<'w, 's, (Entity, &'static Transform, &'static ResourceSource)>,
     move_events: EventWriter<'w, MovementTargetEvent>,
     set_target_events: EventWriter<'w, SetTargetResourceEvent>,
@@ -43,12 +45,13 @@ struct CommandTargets<'w, 's> {
     reset_cargo_events: EventWriter<'w, ResetCargoEvent>,
     combat_target_events: EventWriter<'w, CombatTargetEvent>,
     combat_stop_events: EventWriter<'w, CombatStopEvent>,
+    build_events: EventWriter<'w, BuildEvent>,
     garrison_events: EventWriter<'w, GarrisonEvent>,
     commands: Commands<'w, 's>,
 }
 
 /// Orders all selected units to act on the highlighted entity on right-click: attack an enemy,
-/// hide in their own building, gather a resource, or otherwise move to the clicked ground.
+/// construct or hide in their own building, gather a resource, or otherwise move to the clicked ground.
 fn right_click_command(
     mouse_button: Res<ButtonInput<MouseButton>>,
     windows: Query<&Window>,
@@ -70,7 +73,8 @@ fn right_click_command(
 
     let enemy = cursor.hovered.filter(|&entity| targets.units.get(entity).is_ok_and(|unit| unit.player_id != 1));
     let own_building = cursor.hovered
-        .filter(|&entity| targets.units.get(entity).is_ok_and(|unit| unit.player_id == 1 && unit.unit_type.is_none()));
+        .and_then(|entity| Some((entity, targets.buildings.get(entity).ok()?.is_complete)))
+        .filter(|_| enemy.is_none());
     let resource_click = cursor.hovered
         .and_then(|entity| targets.resources.get(entity).ok())
         .map(|(entity, tf, source)| (entity, tf.translation, source.resource_type.clone()));
@@ -85,10 +89,14 @@ fn right_click_command(
     // Per-entity: state, resource target, combat stop, movement.
     for &(entity, has_gatherer, has_combat, must_deliver) in &selected {
         targets.commands.entity(entity).remove::<Entering>();
+        if let (Some((site, false)), true) = (own_building, has_gatherer) {
+            targets.build_events.send(BuildEvent { worker: entity, site });
+            continue;
+        }
         if has_gatherer {
             issue_gather_order(&mut targets, entity, &resource_click);
         }
-        if let (Some(building), true) = (own_building, has_combat) {
+        if let (Some((building, true)), true) = (own_building, has_combat) {
             targets.garrison_events.send(GarrisonEvent { unit: entity, building });
             continue;
         }

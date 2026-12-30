@@ -60,12 +60,7 @@ fn get_unit_task(
 ) -> String {
     // Check if it's a building first
     if let Ok(building) = unit_data.building_query.get(entity) {
-        let completion_percent =
-            (building.construction_progress / building.max_construction * 100.0) as i32;
-        return format!(
-            "{:?} ({}% complete)",
-            building.building_type, completion_percent
-        );
+        return format!("{:?} ({:.0}% complete)", building.building_type, building.progress * 100.0);
     }
 
     // Check for death first
@@ -94,6 +89,7 @@ fn get_unit_task(
                     });
             }
             UnitState::InCombat => return "In Combat".to_string(),
+            UnitState::Constructing => return "Constructing".to_string(),
             UnitState::MovingToAttack => return "Moving to Attack".to_string(),
             UnitState::MovingToCombat => return "Engaging Enemy".to_string(),
         }

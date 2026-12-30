@@ -136,14 +136,14 @@ pub fn resource_state_system(
 }
 
 /// Derives `UnitState` from `ResourceGatherer` each frame.
-/// Sole gathering-domain writer of `UnitState`. Skips if `UnitState` is a combat or Moving variant.
+/// Sole gathering-domain writer of `UnitState`. Skips units that are moving, building or fighting.
 fn update_gathering_states(
     mut gatherers: GatheringUnits,
     time: Res<Time>,
 ) {
     let now = time.elapsed_secs();
     for (mut gs, gatherer, movement, mut current_state) in gatherers.query.iter_mut() {
-        if is_combat_or_moving_state(&current_state) {
+        if is_busy_elsewhere(&current_state) {
             continue;
         }
         let new_state = derive_gathering_state(gatherer, movement);
@@ -154,10 +154,11 @@ fn update_gathering_states(
     }
 }
 
-fn is_combat_or_moving_state(state: &UnitState) -> bool {
+fn is_busy_elsewhere(state: &UnitState) -> bool {
     matches!(
         state,
         UnitState::Moving
+            | UnitState::Constructing
             | UnitState::InCombat
             | UnitState::MovingToAttack
             | UnitState::MovingToCombat

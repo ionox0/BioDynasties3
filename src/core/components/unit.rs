@@ -3,7 +3,7 @@ use super::types::UnitType;
 
 /// Authoritative top-level activity state. Each owning system writes only its variants.
 // Owned by: UnitCommandsPlugin (Moving), ResourceStatePlugin (gathering variants),
-//           CombatPlugin (combat variants). All may write Idle.
+//           ConstructionPlugin (Constructing), CombatPlugin (combat variants). All may write Idle.
 #[derive(Component, Debug, Clone, PartialEq, Copy, Default)]
 pub enum UnitState {
     #[default]
@@ -15,6 +15,8 @@ pub enum UnitState {
     Gathering,
     ReturningToBase,
     DeliveringResources,
+    // Construction-owned
+    Constructing,
     // Combat-owned
     InCombat,
     MovingToAttack,

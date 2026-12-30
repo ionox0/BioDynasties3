@@ -49,7 +49,8 @@ pub struct QueueProductionEvent {
     pub unit_type: UnitType,
 }
 
-/// Applies `QueueProductionEvent`: charges the building's owner and queues the unit, or ignores it if they can't afford it.
+/// Applies `QueueProductionEvent`: charges the building's owner and queues the unit. Ignores it if they can't
+/// afford it or the building is unfinished.
 fn apply_production_queue_events(
     mut events: EventReader<QueueProductionEvent>,
     mut buildings: Query<(&Building, &mut ProductionQueue)>,
@@ -57,6 +58,9 @@ fn apply_production_queue_events(
 ) {
     for ev in events.read() {
         let Ok((building, mut queue)) = buildings.get_mut(ev.building) else { continue };
+        if !building.is_complete {
+            continue;
+        }
         let stockpile = stockpiles.get_or_insert_mut(building.player_id);
         let (nectar, chitin) = (ev.unit_type.build_cost_nectar(), ev.unit_type.build_cost_chitin());
         if stockpile.nectar < nectar || stockpile.chitin < chitin {

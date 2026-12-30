@@ -22,6 +22,14 @@ pub struct DeathEvent {
     pub entity: Entity,
 }
 
+/// Fired as a building is constructed to restore a fraction of its max health.
+/// Consumed by `apply_healing`.
+#[derive(Event, Debug, Clone)]
+pub struct HealEvent {
+    pub entity: Entity,
+    pub fraction: f32,
+}
+
 /// Fired by external systems (AI, UI) to assign a combat target.
 /// Consumed by `combat_target_handler`.
 #[derive(Event, Debug, Clone)]

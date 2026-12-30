@@ -1,5 +1,5 @@
 //! Commands each AI player's army: hides fighters in its buildings and sends them at the user in waves.
-//! Defending needs no orders: see `call_for_help` in `rts/combat`.
+//! Fighters at home attack anyone who comes near, and answer hits without orders: see `call_for_help` in `rts/combat`.
 
 use std::collections::HashMap;
 use bevy::ecs::system::SystemParam;
@@ -8,7 +8,11 @@ use crate::ai::goals::types::{GoalQueue, UnifiedGoal};
 use crate::ai::USER_ID;
 use crate::core::components::{Building, Combat, Dying, Entering, Garrison, Movement, ResourceGatherer, RTSUnit, UnitState};
 use crate::levels::Level;
-use crate::rts::combat::cc::HELP_RANGE;
+
+/// Fighters attack units of the user that come this close to one of their buildings.
+const GUARD_RANGE: f32 = 700.0;
+/// A wave takes at least one in this many of the army, so a richer AI attacks harder.
+const WAVE_SHARE: usize = 3;
 
 type FighterData = (Entity, &'static RTSUnit, &'static UnitState, &'static Movement, &'static Transform);
 type FighterItem<'a> = (Entity, &'a RTSUnit, &'a UnitState, &'a Movement, &'a Transform);
@@ -28,7 +32,7 @@ pub(crate) struct StandingBuildings<'w, 's> {
 /// Units that could be raiding a base.
 #[derive(SystemParam)]
 pub(crate) struct MobileUnits<'w, 's> {
-    query: Query<'w, 's, (&'static RTSUnit, &'static Transform), IsMobile>,
+    query: Query<'w, 's, (Entity, &'static RTSUnit, &'static Transform), IsMobile>,
 }
 
 #[derive(Default)]
@@ -69,9 +73,10 @@ pub(crate) fn command_armies(
         match &mut army.state {
             ArmyState::Massing => {
                 let hidden: usize = buildings.hidden(player_id).map(|(_, count)| count).sum();
-                let size = level.ai.wave_size + army.waves_sent * level.ai.wave_growth;
-                if now < level.ai.first_attack || own.len() + hidden < size {
-                    take_cover(&mut goals, own.iter(), &buildings.shelters(player_id, &mobile));
+                let total = own.len() + hidden;
+                let size = (level.ai.wave_size + army.waves_sent * level.ai.wave_growth).max(total / WAVE_SHARE);
+                if now < level.ai.first_attack || total < size {
+                    buildings.guard(&mut goals, player_id, own.iter(), &mobile);
                     continue;
                 }
                 if own.len() < size {
@@ -91,7 +96,7 @@ pub(crate) fn command_armies(
                 }
                 wave.press_on(&mut goals, &fighters, &buildings, now);
                 let spare = own.iter().filter(|(entity, ..)| !wave.departures.contains_key(entity));
-                take_cover(&mut goals, spare, &buildings.shelters(player_id, &mobile));
+                buildings.guard(&mut goals, player_id, spare, &mobile);
             }
         }
     }
@@ -130,6 +135,28 @@ fn take_cover<'a>(goals: &mut GoalQueue, fighters: impl Iterator<Item = &'a Figh
 }
 
 impl StandingBuildings<'_, '_> {
+    /// Sends idle `fighters`, and any in hiding, at the nearest intruder. Without one, they hide.
+    fn guard<'a>(&self, goals: &mut GoalQueue, player_id: u8, fighters: impl Iterator<Item = &'a FighterItem<'a>>, mobile: &MobileUnits) {
+        let Some(target) = self.intruder(player_id, mobile) else {
+            take_cover(goals, fighters, &self.shelters(player_id));
+            return;
+        };
+        goals.0.extend(self.hidden(player_id).map(|(building, _)| UnifiedGoal::LeaveCover { building }));
+        let idle = fighters.filter(|(_, _, state, ..)| **state == UnitState::Idle);
+        goals.0.extend(idle.map(|&(attacker, ..)| UnifiedGoal::AttackTarget { attacker, target }));
+    }
+
+    /// The user's unit nearest to any of a player's buildings, if it is within `GUARD_RANGE`.
+    fn intruder(&self, player_id: u8, mobile: &MobileUnits) -> Option<Entity> {
+        let own: Vec<_> = self.query.iter().filter(|(_, building, ..)| building.player_id == player_id).map(|(.., tf)| tf.translation).collect();
+        mobile.query.iter()
+            .filter(|(_, unit, _)| unit.player_id == USER_ID)
+            .map(|(entity, _, tf)| (entity, own.iter().map(|building| building.distance(tf.translation)).fold(f32::INFINITY, f32::min)))
+            .filter(|(_, distance)| *distance < GUARD_RANGE)
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(entity, _)| entity)
+    }
+
     /// Buildings of a player with fighters inside, and how many.
     fn hidden(&self, player_id: u8) -> impl Iterator<Item = (Entity, usize)> + '_ {
         self.query.iter()
@@ -137,13 +164,10 @@ impl StandingBuildings<'_, '_> {
             .map(|(entity, _, garrison, _)| (entity, garrison.0.len()))
     }
 
-    /// Buildings of a player with room inside and none of the user's units nearby.
-    fn shelters(&self, player_id: u8, mobile: &MobileUnits) -> Vec<(Entity, Vec3)> {
-        let raiders: Vec<_> = mobile.query.iter().filter(|(unit, _)| unit.player_id == USER_ID).map(|(_, tf)| tf.translation).collect();
+    /// Finished buildings of a player with room inside.
+    fn shelters(&self, player_id: u8) -> Vec<(Entity, Vec3)> {
         self.query.iter()
-            .filter(|(_, building, garrison, tf)| {
-                building.player_id == player_id && !garrison.is_full() && raiders.iter().all(|raider| raider.distance(tf.translation) > HELP_RANGE)
-            })
+            .filter(|(_, building, garrison, _)| building.player_id == player_id && building.is_complete && !garrison.is_full())
             .map(|(entity, .., tf)| (entity, tf.translation))
             .collect()
     }

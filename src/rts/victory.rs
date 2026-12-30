@@ -28,7 +28,7 @@ struct StandingBuildings<'w, 's> {
 }
 
 fn check_queens(buildings: StandingBuildings, mut game_over: EventWriter<GameOverEvent>) {
-    let queens = || buildings.query.iter().filter(|building| building.building_type == BuildingType::Queen);
+    let queens = || buildings.query.iter().filter(|building| building.is_complete && building.building_type == BuildingType::Queen);
     if !queens().any(|queen| queen.player_id == USER_ID) {
         game_over.send(GameOverEvent::Defeat);
     } else if queens().all(|queen| queen.player_id == USER_ID) {
