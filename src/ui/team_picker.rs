@@ -43,11 +43,12 @@ fn setup_team_picker(mut commands: Commands, teams: Res<PlayerTeams>) {
     commands
         .spawn((
             TeamPickerPanel,
+            Interaction::default(), // Keeps clicks from reaching the world.
             Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(130.0),
                 right: Val::Px(8.0),
-                width: Val::Px(234.0), // Inside the right-hand strip where clicks don't reach the map.
+                width: Val::Px(234.0),
                 padding: UiRect::all(Val::Px(8.0)),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(4.0),

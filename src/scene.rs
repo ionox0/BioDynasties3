@@ -33,7 +33,7 @@ pub struct ScenePlugin;
 
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (setup_scene, spawn_bases, scatter_map_resources, scatter_map_props))
+        app.add_systems(Startup, (setup_scene, spawn_bases, scatter_map_resources, scatter_map_props, hide_fossils))
             .add_systems(Update, (handle_rts_camera_input, (fit_shadows_to_zoom, fit_haze_to_zoom)).chain());
     }
 }
@@ -72,6 +72,26 @@ fn scatter_map_resources(
             Transform::from_translation(pos).with_scale(Vec3::splat(70.0)),
             ResourceSource { resource_type: rt, amount },
             CollisionRadius { radius: 8.0 },
+        ));
+    }
+}
+
+/// Leaves fossils beside a few nectar sources far from every base.
+fn hide_fossils(mut commands: Commands, asset_server: Res<AssetServer>, terrain: Res<StaticTerrainHeights>) {
+    const FOSSILS: usize = 3;
+    const MIN_FROM_BASE: f32 = 1200.0;
+    const SIZE: f32 = 45.0;
+    /// Outside the nectar, but within the space that props leave around it.
+    const FROM_RESOURCE: Vec2 = Vec2::new(45.0, 0.0);
+
+    let mut spots = resource_scatter_positions(&terrain);
+    spots.retain(|spot| BASE_SPAWNS.iter().all(|base| base.distance(*spot) > MIN_FROM_BASE));
+    for resource in spots.choose_multiple(&mut rand::thread_rng(), FOSSILS) {
+        let spot = terrain.find_passable_near(resource.xz() + FROM_RESOURCE);
+        commands.spawn((
+            Fossil,
+            SceneRoot(asset_server.load("models/objects/props/amber_fossil.glb#Scene0")),
+            Transform::from_xyz(spot.x, terrain.get_height(spot.x, spot.y), spot.y).with_scale(Vec3::splat(SIZE)),
         ));
     }
 }

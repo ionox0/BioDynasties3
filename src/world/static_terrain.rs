@@ -12,6 +12,7 @@ use super::triplanar_mapping::SimpleMaterial;
 use tracing::instrument;
 use crate::levels::Level;
 use crate::core::constants::movement::TERRAIN_SIZE;
+use super::fog_of_war::FogOfWar;
 use crate::scene::BASE_SPAWNS;
 
 /// How a level's land is formed. Heights are in world units; ground above 36 is impassable.
@@ -331,6 +332,7 @@ fn spawn_terrain_mesh(
     mut assets: TerrainAssets,
     terrain_heights: Res<StaticTerrainHeights>,
     level: Res<Level>,
+    fog: Res<FogOfWar>,
 ) {
     let mesh = generate_heightfield_mesh(TERRAIN_SIZE * 2.0, &terrain_heights);
     let material = SimpleMaterial {
@@ -338,6 +340,7 @@ fn spawn_terrain_mesh(
         low_texture: assets.server.load(level.low_texture),
         patch_texture: assets.server.load(level.patch_texture),
         cliff_texture: assets.server.load(level.cliff_texture),
+        fog_of_war: fog.image.clone(),
     };
     commands.spawn((
         Mesh3d(assets.meshes.add(mesh)),

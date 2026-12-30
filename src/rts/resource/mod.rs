@@ -51,6 +51,7 @@ impl Plugin for ResourceStatePlugin {
                     gathering_system,
                     show_cargo,
                     hide_cargo,
+                    decay_corpses,
                     despawn_depleted_resources,
                 )
                     .chain()
@@ -163,6 +164,15 @@ fn is_busy_elsewhere(state: &UnitState) -> bool {
             | UnitState::MovingToAttack
             | UnitState::MovingToCombat
     )
+}
+
+/// Reports corpses as depleted once their time is up, so gatherers let go of them.
+fn decay_corpses(mut corpses: Query<(Entity, &mut Decay)>, time: Res<Time>, mut depleted_events: EventWriter<ResourceDepletedEvent>) {
+    for (resource_entity, mut decay) in &mut corpses {
+        if decay.0.tick(time.delta()).just_finished() {
+            depleted_events.send(ResourceDepletedEvent { resource_entity });
+        }
+    }
 }
 
 fn despawn_depleted_resources(

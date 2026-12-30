@@ -15,6 +15,9 @@ pub struct SimpleMaterial {
     pub patch_texture: Handle<Image>,
     #[texture(4)]
     pub cliff_texture: Handle<Image>,
+    /// Brightness of the ground under the fog of war, stretched over the whole map.
+    #[texture(5)]
+    pub fog_of_war: Handle<Image>,
 }
 
 impl Material for SimpleMaterial {

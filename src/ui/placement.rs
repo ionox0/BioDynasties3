@@ -135,7 +135,7 @@ fn update_preview_validity(
 }
 
 /// Escape or right-click cancels the active placement.
-fn handle_placement_cancel(
+pub(crate) fn handle_placement_cancel(
     keyboard: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut commands: Commands,

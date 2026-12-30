@@ -268,7 +268,7 @@ fn snap_to_terrain(tf: &mut Transform, terrain: &StaticTerrainHeights) {
         terrain.get_height(tf.translation.x, tf.translation.z) + mc::DEFAULT_SPAWN_HEIGHT;
 }
 
-fn clamp_to_map(pos: Vec3) -> Vec3 {
+pub(crate) fn clamp_to_map(pos: Vec3) -> Vec3 {
     Vec3::new(pos.x.clamp(-EDGE, EDGE), pos.y, pos.z.clamp(-EDGE, EDGE))
 }
 

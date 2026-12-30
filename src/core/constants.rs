@@ -42,7 +42,7 @@ pub mod camera {
     pub const CAMERA_MOVE_SPEED: f32 = 250.0;
 
     /// World units moved per scroll-wheel click.
-    pub const SCROLL_ZOOM_SENSITIVITY: f32 = 2.0;
+    pub const SCROLL_ZOOM_SENSITIVITY: f32 = 10.0;
     /// Zoom multiplier while Shift is held.
     pub const ZOOM_SPEED_FAST_MULTIPLIER: f32 = 5.0;
     /// Zoom multiplier while Alt is held.
@@ -53,14 +53,6 @@ pub mod camera {
 pub mod collision {
     pub const WORKER_COLLISION_RADIUS: f32 = 6.0;
     pub const DEFAULT_UNIT_COLLISION_RADIUS: f32 = 10.0;
-}
-
-// === UI CONSTANTS ===
-pub mod ui {
-    /// Screen regions covered by UI panels (clicks there don't reach the world).
-    pub const BOTTOM_UI_HEIGHT: f32 = 180.0;
-    pub const RIGHT_UI_WIDTH: f32 = 250.0;
-    pub const TOP_UI_HEIGHT: f32 = 60.0;
 }
 
 // === TEAM COLORS ===
@@ -102,4 +94,5 @@ pub mod hotkeys {
     use bevy::prelude::KeyCode;
 
     pub const TOGGLE_GRID: KeyCode = KeyCode::KeyL;
+    pub const TOGGLE_FOG: KeyCode = KeyCode::KeyF;
 }

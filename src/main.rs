@@ -20,10 +20,10 @@ use debug::DebugPlugin;
 use entities::LifecyclePlugin;
 use levels::LevelPlugin;
 use rendering::{AnimationPlugin, HoverEffectsPlugin};
-use rts::{CombatPlugin, ConstructionPlugin, CursorManagerPlugin, GarrisonPlugin, MovementPlugin, NavigationPlugin, ProductionPlugin, ResourceStatePlugin, SelectionPlugin, TeamsPlugin, UnitCommandsPlugin, VictoryPlugin};
+use rts::{CombatPlugin, ConstructionPlugin, CursorManagerPlugin, DiscoveryPlugin, GarrisonPlugin, MovementPlugin, NavigationPlugin, PatrolPlugin, ProductionPlugin, ResourceStatePlugin, SelectionPlugin, TeamsPlugin, UnitCommandsPlugin, VictoryPlugin};
 use scene::ScenePlugin;
 use ui::UIPlugin;
-use world::{GridOverlayPlugin, SimpleMaterialPlugin, StaticTerrainPlugin};
+use world::{FogOfWarPlugin, GridOverlayPlugin, SimpleMaterialPlugin, StaticTerrainPlugin};
 
 fn main() {
     App::new()
@@ -41,6 +41,7 @@ fn main() {
             SimpleMaterialPlugin,
             StaticTerrainPlugin,
             GridOverlayPlugin,
+            FogOfWarPlugin,
         ))
         .add_plugins((
             ScenePlugin,
@@ -62,7 +63,7 @@ fn main() {
             UnitCommandsPlugin,
             UIPlugin,
         ))
-        .add_plugins((ProductionPlugin, AIPlugin, TeamsPlugin, VictoryPlugin, GarrisonPlugin))
+        .add_plugins((ProductionPlugin, AIPlugin, TeamsPlugin, VictoryPlugin, GarrisonPlugin, DiscoveryPlugin, PatrolPlugin))
         .add_observer(entities::entity_factory::style_unit_materials)
         .add_observer(entities::entity_factory::tint_corpse)
         .add_observer(entities::entity_factory::add_building_model)

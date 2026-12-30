@@ -22,6 +22,7 @@ fn setup_goals_debug_panel(mut commands: Commands) {
     commands
         .spawn((
             GoalsDebugPanel,
+            Interaction::default(), // Keeps clicks from reaching the world.
             Node {
                 position_type: PositionType::Absolute,
                 bottom: Val::Px(170.0),
@@ -109,6 +110,7 @@ fn format_goal(goal: &UnifiedGoal) -> String {
             ..
         } => format!("BuildUnit({unit_type:?}) p{player_id}"),
         UnifiedGoal::AttackTarget { .. } => "Attack".to_string(),
+        UnifiedGoal::Explore { .. } => "Explore".to_string(),
         UnifiedGoal::TakeCover { .. } => "Hide".to_string(),
         UnifiedGoal::LeaveCover { .. } => "Come out".to_string(),
         UnifiedGoal::BuildBuilding {

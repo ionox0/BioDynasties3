@@ -9,10 +9,12 @@
 //! |---------------------------|--------------------------------|---------------|
 //! | `ProductionQueue.queued`  | `apply_production_queue_events`| Event         |
 //! | `ProductionQueue.progress`| `production_queue_system`      | Direct write  |
+//! | `ProductionQueue.rally`   | `set_rally_points`             | Event         |
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use rand::Rng;
+use crate::core::checkpoints::Progress;
 use crate::core::components::*;
 use crate::core::resources::Stockpiles;
 use crate::entities::entity_factory::EntityFactory;
@@ -21,7 +23,13 @@ use crate::rts::teams::TeamSelectedEvent;
 use crate::world::building_grid::BuildingGrid;
 use crate::world::static_terrain::StaticTerrainHeights;
 
-const RALLY_RADIUS: f32 = 480.0;
+/// How far new units scatter from a building without a rally point.
+const SCATTER_RADIUS: f32 = 480.0;
+const RALLY_COLOR: Color = Color::srgb(0.3, 0.6, 1.0);
+/// Height of the drawn rally point above the ground.
+const RALLY_HEIGHT: f32 = 3.0;
+/// Length of the pieces its line is drawn in, to follow the terrain.
+const RALLY_LINE_PIECE: f32 = 15.0;
 
 #[derive(SystemParam)]
 struct SpawnAccess<'w> {
@@ -35,9 +43,10 @@ pub struct ProductionPlugin;
 impl Plugin for ProductionPlugin {
     fn build(&self, app: &mut App) {
         app.add_event::<QueueProductionEvent>()
+            .add_event::<SetRallyPointEvent>()
             .add_systems(
                 Update,
-                (apply_production_queue_events, convert_queues_to_new_team, production_queue_system).chain(),
+                (apply_production_queue_events, convert_queues_to_new_team, set_rally_points, production_queue_system, show_rally_points).chain(),
             );
     }
 }
@@ -49,16 +58,24 @@ pub struct QueueProductionEvent {
     pub unit_type: UnitType,
 }
 
+/// Fired to change where a building's new units gather, or to clear it with `None`.
+#[derive(Event, Debug, Clone)]
+pub struct SetRallyPointEvent {
+    pub building: Entity,
+    pub rally: Option<Vec3>,
+}
+
 /// Applies `QueueProductionEvent`: charges the building's owner and queues the unit. Ignores it if they can't
-/// afford it or the building is unfinished.
+/// afford it, have yet to discover the unit, or the building is unfinished.
 fn apply_production_queue_events(
     mut events: EventReader<QueueProductionEvent>,
     mut buildings: Query<(&Building, &mut ProductionQueue)>,
     mut stockpiles: ResMut<Stockpiles>,
+    discoveries: Res<Progress>,
 ) {
     for ev in events.read() {
         let Ok((building, mut queue)) = buildings.get_mut(ev.building) else { continue };
-        if !building.is_complete {
+        if !building.is_complete || !discoveries.is_discovered(building.player_id, ev.unit_type) {
             continue;
         }
         let stockpile = stockpiles.get_or_insert_mut(building.player_id);
@@ -80,6 +97,26 @@ fn convert_queues_to_new_team(mut events: EventReader<TeamSelectedEvent>, mut qu
                 *unit_type = ev.team.counterpart(*unit_type);
             }
         }
+    }
+}
+
+fn set_rally_points(mut events: EventReader<SetRallyPointEvent>, mut queues: Query<&mut ProductionQueue>) {
+    for event in events.read() {
+        if let Ok(mut queue) = queues.get_mut(event.building) {
+            queue.rally = event.rally;
+        }
+    }
+}
+
+/// Marks the rally points of selected buildings, with a line from each building.
+fn show_rally_points(mut gizmos: Gizmos, buildings: Query<(&ProductionQueue, &Selectable, &Transform)>, terrain: Res<StaticTerrainHeights>) {
+    for (queue, selectable, tf) in &buildings {
+        let Some(rally) = queue.rally.filter(|_| selectable.is_selected) else { continue };
+        let mark = rally + Vec3::Y * RALLY_HEIGHT;
+        let pieces = (tf.translation.distance(rally) / RALLY_LINE_PIECE).ceil().max(1.0);
+        let line = (0..=pieces as usize).map(|i| tf.translation.lerp(rally, i as f32 / pieces));
+        gizmos.linestrip(line.map(|pos| pos.with_y(terrain.get_height(pos.x, pos.z) + RALLY_HEIGHT)), RALLY_COLOR);
+        gizmos.circle(Isometry3d::new(mark, Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)), 12.0, RALLY_COLOR);
     }
 }
 
@@ -107,11 +144,15 @@ fn production_queue_system(
                 Vec3::new(p.x, spawn.terrain.get_height(p.x, p.y), p.y)
             });
         let spawned = EntityFactory::spawn_unit(&mut commands, &asset_server, unit_type, pos, building.player_id);
-        let mut rng = rand::thread_rng();
-        let angle = rng.gen_range(0.0..std::f32::consts::TAU);
-        let dist = rng.gen_range(clearance..RALLY_RADIUS);
-        let rally_xz = spawn.terrain.find_passable_near((tf.translation + Vec3::new(angle.cos() * dist, 0.0, angle.sin() * dist)).xz());
-        let rally = Vec3::new(rally_xz.x, spawn.terrain.get_height(rally_xz.x, rally_xz.y), rally_xz.y);
-        spawn.move_events.send(MovementTargetEvent::new(spawned, rally));
+        let destination = queue.rally.unwrap_or_else(|| scatter(tf.translation, clearance, &spawn.terrain));
+        spawn.move_events.send(MovementTargetEvent::new(spawned, destination));
     }
+}
+
+/// A random open spot around a building.
+fn scatter(building: Vec3, clearance: f32, terrain: &StaticTerrainHeights) -> Vec3 {
+    let mut rng = rand::thread_rng();
+    let offset = Vec2::from_angle(rng.gen_range(0.0..std::f32::consts::TAU)) * rng.gen_range(clearance..SCATTER_RADIUS);
+    let spot = terrain.find_passable_near(building.xz() + offset);
+    Vec3::new(spot.x, terrain.get_height(spot.x, spot.y), spot.y)
 }

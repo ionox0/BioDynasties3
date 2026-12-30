@@ -3,6 +3,12 @@ use crate::rts::cursor_manager::CursorState;
 use crate::world::static_terrain::StaticTerrainHeights;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use std::time::Duration;
+
+/// Longest gap between the clicks of a double click.
+const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(350);
+/// Units of the same type that a double click selects along with the clicked one.
+const DOUBLE_CLICK_EXTRA: usize = 10;
 
 #[derive(SystemParam)]
 pub(crate) struct PlayerSelectables<'w, 's> {
@@ -17,11 +23,12 @@ pub(crate) struct ChangedSelectables<'w, 's> {
     query: Query<'w, 's, (Entity, &'static Selectable, &'static Transform), SelectionChanged>,
 }
 
-/// Mouse, keyboard, window and camera state shared by the selection input systems.
+/// Mouse, keyboard, clock, window and camera state shared by the selection input systems.
 #[derive(SystemParam)]
 pub(crate) struct SelectionInput<'w, 's> {
     mouse: Res<'w, ButtonInput<MouseButton>>,
     keyboard: Res<'w, ButtonInput<KeyCode>>,
+    time: Res<'w, Time<Real>>,
     windows: Query<'w, 's, &'static Window>,
     cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform)>,
 }
@@ -85,31 +92,16 @@ pub struct SelectionChangedEvent {
 #[derive(Event, Debug, Clone)]
 pub struct SelectionClearedEvent;
 
-/// Check if a click is in the main game area (not UI areas)
-fn is_click_in_game_area(cursor_position: Vec2, window: &Window) -> bool {
-    use crate::core::constants::ui::*;
-
-    let window_size = Vec2::new(window.width(), window.height());
-
-    cursor_position.x < (window_size.x - RIGHT_UI_WIDTH)
-        && cursor_position.y > TOP_UI_HEIGHT
-        && cursor_position.y < (window_size.y - BOTTOM_UI_HEIGHT)
-}
-
-/// Selects the highlighted unit or building on left click.
+/// Selects the highlighted unit or building on left click, and the nearest units like it on double click.
 /// Fires SelectionChangedEvent / SelectionClearedEvent instead of mutating Selectable directly.
 pub(crate) fn click_selection_system(
     input: SelectionInput,
     cursor: Res<CursorState>,
     selectables: PlayerSelectables,
     mut events: SelectionEvents,
+    mut last_click: Local<Option<(Entity, Duration)>>,
 ) {
-    if !input.mouse.just_released(MouseButton::Left) {
-        return;
-    }
-    let window = input.windows.single();
-    let Some(cursor_position) = window.cursor_position() else { return };
-    if !is_click_in_game_area(cursor_position, window) {
+    if !input.mouse.just_released(MouseButton::Left) || cursor.is_over_ui {
         return;
     }
 
@@ -117,12 +109,29 @@ pub(crate) fn click_selection_system(
     if !shift_held {
         events.cleared.send(SelectionClearedEvent);
     }
-    let Some((entity, selectable, _, unit)) = cursor.hovered.and_then(|entity| selectables.query.get(entity).ok()) else { return };
+    let Some((entity, selectable, transform, unit)) = cursor.hovered.and_then(|entity| selectables.query.get(entity).ok()) else { return };
     if unit.player_id != 1 {
+        return;
+    }
+    let now = input.time.elapsed();
+    let is_double_click = last_click.replace((entity, now)).is_some_and(|(last, when)| last == entity && now - when < DOUBLE_CLICK_TIME);
+    if is_double_click && unit.unit_type.is_some() {
+        select_similar(unit, transform.translation, &selectables, &mut events);
         return;
     }
     // Shift toggles the clicked unit; a plain click selects it.
     events.changed.send(SelectionChangedEvent { entity, is_selected: !shift_held || !selectable.is_selected });
+}
+
+/// Selects the unit at `position` and the nearest others of its owner and type.
+fn select_similar(clicked: &RTSUnit, position: Vec3, selectables: &PlayerSelectables, events: &mut SelectionEvents) {
+    let mut similar: Vec<_> = selectables.query.iter()
+        .filter(|(.., unit)| unit.player_id == clicked.player_id && unit.unit_type == clicked.unit_type)
+        .map(|(entity, _, tf, _)| (entity, tf.translation.distance_squared(position)))
+        .collect();
+    similar.sort_by(|(_, a), (_, b)| a.total_cmp(b));
+    let nearest = similar.into_iter().take(DOUBLE_CLICK_EXTRA + 1);
+    events.changed.send_batch(nearest.map(|(entity, _)| SelectionChangedEvent { entity, is_selected: true }));
 }
 
 /// Drag-box state and the on-screen box it draws.
@@ -135,6 +144,7 @@ pub(crate) struct DragSelectionMut<'w, 's> {
 
 pub fn drag_selection_system(
     input: SelectionInput,
+    cursor: Res<CursorState>,
     selectables: PlayerSelectables,
     mut state: DragSelectionMut,
     mut events: SelectionEvents,
@@ -143,7 +153,7 @@ pub fn drag_selection_system(
     let Ok(view) = input.cameras.get_single() else { return };
     let Some(cursor_position) = window.cursor_position() else { return };
 
-    if input.mouse.just_pressed(MouseButton::Left) && is_click_in_game_area(cursor_position, window) {
+    if input.mouse.just_pressed(MouseButton::Left) && !cursor.is_over_ui {
         start_drag_selection(&mut state.drag_query, cursor_position, &mut state.commands);
     }
     if input.mouse.pressed(MouseButton::Left) {

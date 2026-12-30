@@ -1,19 +1,23 @@
-//! Spreads idle AI workers over the nectar near their buildings, and sends some for chitin for advanced fighters.
+//! Spreads idle AI workers over the known nectar near their buildings, and sends some for chitin for advanced fighters.
 
 use std::collections::HashMap;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use crate::ai::goals::types::{GoalQueue, UnifiedGoal};
 use crate::ai::USER_ID;
-use crate::core::components::{Building, BuildingType, ResourceGatherer, ResourceSource, ResourceType, RTSUnit, UnitState};
+use super::scouting::Scouting;
+use crate::core::components::{Building, BuildingType, Movement, ResourceGatherer, ResourceSource, ResourceType, RTSUnit, UnitState};
+
+type WorkerData = (Entity, &'static RTSUnit, &'static UnitState, &'static Movement, &'static Transform, &'static ResourceGatherer);
 
 #[derive(SystemParam)]
 pub(crate) struct Workers<'w, 's> {
-    query: Query<'w, 's, (Entity, &'static RTSUnit, &'static UnitState, &'static ResourceGatherer)>,
+    query: Query<'w, 's, WorkerData>,
 }
 
 #[derive(SystemParam)]
 pub(crate) struct Sources<'w, 's> {
+    scouting: Scouting<'w>,
     query: Query<'w, 's, (Entity, &'static ResourceSource, &'static Transform)>,
 }
 
@@ -24,6 +28,7 @@ const CROWDING: f32 = 15.0;
 
 /// Sends each idle worker to nectar near one of its dropoff buildings, preferring uncrowded sources.
 /// Chitin gatherers also leave the nectar when a corpse turns up, once their hands are empty.
+/// Workers who know of no nectar go looking for some.
 pub(crate) fn assign_workers(
     mut goals: ResMut<GoalQueue>,
     workers: Workers,
@@ -36,7 +41,7 @@ pub(crate) fn assign_workers(
         *crowds.entry(target).or_default() += 1;
     }
     // Sorted, so the same workers keep the same job.
-    for (worker, unit, state, gatherer) in workers.query.iter().sort::<Entity>() {
+    for (worker, unit, state, movement, worker_tf, gatherer) in workers.query.iter().sort::<Entity>() {
         if unit.player_id == USER_ID {
             continue;
         }
@@ -44,12 +49,18 @@ pub(crate) fn assign_workers(
         *count += 1;
         let queen = buildings.iter().find(|(b, _)| b.player_id == unit.player_id && b.building_type == BuildingType::Queen);
         let Some((_, queen_tf)) = queen else { continue };
-        let corpse = if count.is_multiple_of(CHITIN_SHARE) { sources.nearest(ResourceType::Chitin, queen_tf.translation) } else { None };
+        let corpse = if count.is_multiple_of(CHITIN_SHARE) { sources.nearest_corpse(unit.player_id, queen_tf.translation) } else { None };
         let can_switch = corpse.is_some() && gatherer.carried_amount == 0.0 && !sources.is_chitin(gatherer.target_resource);
         if *state != UnitState::Idle && !can_switch {
             continue;
         }
-        let Some((resource_entity, source, tf)) = corpse.or_else(|| sources.best_nectar(unit.player_id, &buildings, &crowds)) else { continue };
+        let Some((resource_entity, source, tf)) = corpse.or_else(|| sources.best_nectar(unit.player_id, &buildings, &crowds)) else {
+            if movement.target_position.is_none() {
+                let destination = sources.scouting.unexplored_ground(unit.player_id, worker_tf.translation);
+                goals.0.extend(destination.map(|destination| UnifiedGoal::Explore { unit: worker, destination }));
+            }
+            continue;
+        };
         *crowds.entry(resource_entity).or_default() += 1;
         goals.0.push(UnifiedGoal::AssignWorkerToResource {
             worker,
@@ -61,13 +72,19 @@ pub(crate) fn assign_workers(
 }
 
 impl Sources<'_, '_> {
-    fn nearest(&self, wanted: ResourceType, position: Vec3) -> Option<(Entity, &ResourceSource, &Transform)> {
-        self.query.iter()
-            .filter(|(_, source, _)| source.resource_type == wanted && source.amount > 0.0)
+    /// Every source of `wanted` that a player has seen.
+    fn known(&self, player_id: u8, wanted: ResourceType) -> impl Iterator<Item = (Entity, &ResourceSource, &Transform)> {
+        self.query.iter().filter(move |(entity, source, _)| {
+            source.resource_type == wanted && source.amount > 0.0 && self.scouting.fog.has_seen(player_id, *entity)
+        })
+    }
+
+    fn nearest_corpse(&self, player_id: u8, position: Vec3) -> Option<(Entity, &ResourceSource, &Transform)> {
+        self.known(player_id, ResourceType::Chitin)
             .min_by(|(_, _, a), (_, _, b)| a.translation.distance(position).total_cmp(&b.translation.distance(position)))
     }
 
-    /// The nectar with the shortest trips from any of a player's dropoff buildings, avoiding `crowds` of workers.
+    /// The known nectar with the shortest trips from any of a player's dropoff buildings, avoiding `crowds` of workers.
     fn best_nectar(
         &self,
         player_id: u8,
@@ -82,8 +99,7 @@ impl Sources<'_, '_> {
             let trip = dropoffs.iter().map(|dropoff| dropoff.distance(position)).fold(f32::INFINITY, f32::min);
             trip + crowds.get(&entity).map_or(0.0, |&workers| workers as f32 * CROWDING)
         };
-        self.query.iter()
-            .filter(|(_, source, _)| source.resource_type == ResourceType::Nectar && source.amount > 0.0)
+        self.known(player_id, ResourceType::Nectar)
             .min_by(|(a, _, a_tf), (b, _, b_tf)| effort(*a, a_tf.translation).total_cmp(&effort(*b, b_tf.translation)))
     }
 

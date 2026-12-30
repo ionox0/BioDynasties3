@@ -70,6 +70,7 @@ fn setup_resource_display(mut commands: Commands) {
     commands
         .spawn((
             ResourceDisplayPanel,
+            Interaction::default(), // Keeps clicks from reaching the world.
             Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(8.0),
@@ -104,6 +105,7 @@ fn setup_ai_resource_panel(mut commands: Commands) {
     commands
         .spawn((
             AIResourceDisplayPanel,
+            Interaction::default(), // Keeps clicks from reaching the world.
             Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(8.0),

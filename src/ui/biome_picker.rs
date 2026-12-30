@@ -63,6 +63,7 @@ fn setup_biome_picker(mut commands: Commands, asset_server: Res<AssetServer>) {
     commands
         .spawn((
             BiomePickerPanel,
+            Interaction::default(), // Keeps clicks from reaching the world.
             Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(48.0),

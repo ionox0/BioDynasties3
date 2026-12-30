@@ -67,9 +67,11 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use crate::core::components::*;
 use super::GatheringState;
+use crate::core::checkpoints::Feat;
 use crate::core::constants::resource_interaction::GATHERING_DISTANCE;
 use crate::core::resources::Stockpiles;
 use super::events::{CargoPickedUpEvent, ClearTargetResourceEvent, ResetCargoEvent, ResourceDepletedEvent};
+use crate::rts::discovery::ProgressEvent;
 use crate::rts::movement::events::{MovementTargetEvent, StopMovementEvent};
 
 type GathererQuery<'w, 's> = Query<
@@ -96,6 +98,7 @@ pub(super) struct GatheringCtx<'w, 's> {
     reset_cargo_events: EventWriter<'w, ResetCargoEvent>,
     resource_depleted_events: EventWriter<'w, ResourceDepletedEvent>,
     cargo_picked_up_events: EventWriter<'w, CargoPickedUpEvent>,
+    progress_events: EventWriter<'w, ProgressEvent>,
 }
 
 /// Core gathering loop — runs each frame for all active gatherers.
@@ -202,6 +205,9 @@ fn tick_delivery(
         ctx.stockpiles
             .get_or_insert_mut(unit.player_id)
             .add(resource_type, gatherer.carried_amount);
+        if *resource_type == ResourceType::Chitin {
+            ctx.progress_events.send(ProgressEvent { player_id: unit.player_id, feat: Feat::ChitinDelivered, amount: gatherer.carried_amount });
+        }
     }
     ctx.reset_cargo_events.send(ResetCargoEvent { gatherer: entity });
     true

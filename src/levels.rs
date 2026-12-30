@@ -22,8 +22,8 @@ pub struct Level {
     /// Scenery to scatter. Repeat an entry to make it more common.
     pub props: &'static [Prop],
     pub mood: Mood,
-    /// Teams of player 1 (the user), then AI players 2 and 3.
-    pub teams: [Team; 3],
+    /// Teams of player 1 (the user), then up to two AI players.
+    pub teams: &'static [Team],
     /// What player 1 (the user) starts with.
     pub player_resources: Stockpile,
     pub ai: AiProfile,
@@ -40,36 +40,40 @@ pub struct Mood {
     pub haze_color: Color,
 }
 
-const LEVELS: [Level; 3] = [
-    Level {
-        name: "Desert",
-        low_texture: "textures/biomes/dense_sand.jpg",
-        patch_texture: "textures/biomes/mud_cracked_dry_03.webp",
-        high_texture: "textures/biomes/sandy_gravel_02.jpg",
-        cliff_texture: "textures/biomes/gravelly_sand.jpg",
-        // Long dunes and flat-topped mesas.
-        shape: TerrainShape {
-            hill_height: 26.0,
-            hill_size: 170.0,
-            stretch: 3.5,
-            crease_height: 0.0,
-            mesa_height: 95.0,
-            mesa_size: 750.0,
-            mesa_level: 0.2,
-            mesa_edge: 0.07,
-            roughness: 4.0,
-        },
-        props: DESERT_PROPS,
-        mood: Mood {
-            sun_color: Color::srgb(1.0, 0.9, 0.7),
-            sun_direction: Vec3::new(0.9, -1.0, -0.35),
-            ambient_color: Color::srgb(0.7, 0.6, 0.6),
-            haze_color: Color::srgb(0.80, 0.68, 0.52),
-        },
-        teams: [Team::Ants, Team::Scorpions, Team::Centipedes],
-        player_resources: Stockpile { nectar: 200.0, chitin: 50.0, minerals: 50.0, pheromones: 50.0 },
-        ai: AiProfile { starting_nectar: 120.0, workers: 8, expand_every: 150.0, first_attack: 210.0, wave_size: 3, wave_growth: 2 },
+const DESERT: Level = Level {
+    name: "Desert",
+    low_texture: "textures/biomes/dense_sand.jpg",
+    patch_texture: "textures/biomes/mud_cracked_dry_03.webp",
+    high_texture: "textures/biomes/sandy_gravel_02.jpg",
+    cliff_texture: "textures/biomes/gravelly_sand.jpg",
+    // Long dunes and flat-topped mesas.
+    shape: TerrainShape {
+        hill_height: 26.0,
+        hill_size: 170.0,
+        stretch: 3.5,
+        crease_height: 0.0,
+        mesa_height: 95.0,
+        mesa_size: 750.0,
+        mesa_level: 0.2,
+        mesa_edge: 0.07,
+        roughness: 4.0,
     },
+    props: DESERT_PROPS,
+    mood: Mood {
+        sun_color: Color::srgb(1.0, 0.9, 0.7),
+        sun_direction: Vec3::new(0.9, -1.0, -0.35),
+        ambient_color: Color::srgb(0.7, 0.6, 0.6),
+        haze_color: Color::srgb(0.80, 0.68, 0.52),
+    },
+    teams: &[Team::Ants, Team::Scorpions, Team::Centipedes],
+    player_resources: Stockpile { nectar: 200.0, chitin: 50.0, minerals: 50.0, pheromones: 50.0 },
+    ai: AiProfile { starting_nectar: 120.0, workers: 8, expand_every: 150.0, first_attack: 210.0, wave_size: 3, wave_growth: 2 },
+};
+
+/// Indexed by level number.
+const LEVELS: [Level; 4] = [
+    Level { name: "Duel", teams: &[Team::Ants, Team::Scorpions], ..DESERT },
+    DESERT,
     Level {
         name: "Rocky Grassland",
         low_texture: "textures/biomes/rocky_terrain_02.jpg",
@@ -95,7 +99,7 @@ const LEVELS: [Level; 3] = [
             ambient_color: Color::srgb(0.55, 0.6, 0.7),
             haze_color: Color::srgb(0.62, 0.72, 0.76),
         },
-        teams: [Team::Mantises, Team::Spiders, Team::Ants],
+        teams: &[Team::Mantises, Team::Spiders, Team::Ants],
         player_resources: Stockpile { nectar: 200.0, chitin: 50.0, minerals: 50.0, pheromones: 50.0 },
         ai: AiProfile { starting_nectar: 160.0, workers: 10, expand_every: 110.0, first_attack: 130.0, wave_size: 4, wave_growth: 3 },
     },
@@ -124,7 +128,7 @@ const LEVELS: [Level; 3] = [
             ambient_color: Color::srgb(0.68, 0.64, 0.68),
             haze_color: Color::srgb(0.52, 0.42, 0.38),
         },
-        teams: [Team::Bees, Team::Flies, Team::Dragonflies],
+        teams: &[Team::Bees, Team::Flies, Team::Dragonflies],
         player_resources: Stockpile { nectar: 200.0, chitin: 50.0, minerals: 50.0, pheromones: 50.0 },
         ai: AiProfile { starting_nectar: 200.0, workers: 10, expand_every: 110.0, first_attack: 90.0, wave_size: 5, wave_growth: 4 },
     },
@@ -138,14 +142,14 @@ impl Plugin for LevelPlugin {
         info!("Level: {}", level.name);
         let ai_resources = Stockpile { nectar: level.ai.starting_nectar, ..level.player_resources };
         let resources = [level.player_resources, ai_resources, ai_resources];
-        app.insert_resource(PlayerTeams((1..).zip(level.teams).collect()))
+        app.insert_resource(PlayerTeams((1..).zip(level.teams.iter().copied()).collect()))
             .insert_resource(Stockpiles((1..).zip(resources).collect()))
             .insert_resource(level);
     }
 }
 
-/// The level numbered by the first command-line argument, or the first level.
+/// The level numbered by the first command-line argument, or level 1.
 fn selected_level() -> Level {
     let number = std::env::args().nth(1).and_then(|arg| arg.parse::<usize>().ok()).unwrap_or(1);
-    LEVELS.get(number.wrapping_sub(1)).copied().unwrap_or(LEVELS[0])
+    LEVELS.get(number).copied().unwrap_or(DESERT)
 }

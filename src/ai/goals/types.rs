@@ -23,6 +23,11 @@ pub enum UnifiedGoal {
         attacker: Entity,
         target: Entity,
     },
+    /// Send an idle unit to look at a part of the map. It stays idle, so it takes up anything it finds on the way.
+    Explore {
+        unit: Entity,
+        destination: Vec3,
+    },
     /// Hide a fighter in one of its own buildings.
     TakeCover {
         unit: Entity,

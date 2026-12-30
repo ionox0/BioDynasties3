@@ -5,6 +5,7 @@
 
 use bevy::prelude::*;
 use bevy::ecs::system::SystemParam;
+use bevy::render::render_resource::Face;
 use bevy::scene::SceneInstanceReady;
 use bevy::utils::HashMap;
 use crate::core::components::*;
@@ -154,9 +155,8 @@ pub(crate) fn style_unit_materials(
     }
 }
 
-/// Dark grey that corpses are tinted, and the faint grey wash that mutes their colours.
-const CORPSE_TINT: Color = Color::srgb(0.35, 0.35, 0.37);
-const CORPSE_WASH: LinearRgba = LinearRgba::rgb(0.03, 0.03, 0.032);
+/// See-through dark grey that corpses are tinted.
+const CORPSE_TINT: Color = Color::srgba(0.35, 0.35, 0.37, 0.4);
 
 type CorpseMaterialData = (&'static MeshMaterial3d<StandardMaterial>, Option<&'static OriginalMaterial>);
 
@@ -182,8 +182,11 @@ pub(crate) fn tint_corpse(
         let Some(handle) = tinted.get(&living.id()).cloned().or_else(|| {
             let mut material = materials.get(living)?.clone();
             material.base_color = CORPSE_TINT;
-            material.emissive = CORPSE_WASH;
-            material.emissive_texture = None;
+            material.alpha_mode = AlphaMode::Blend;
+            // Every layer of a see-through model is drawn, so unlit front faces keep piles of corpses cheap.
+            material.unlit = true;
+            material.double_sided = false;
+            material.cull_mode = Some(Face::Back);
             let handle = materials.add(material);
             tinted.insert(living.id(), handle.clone());
             Some(handle)

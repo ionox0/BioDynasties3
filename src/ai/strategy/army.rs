@@ -1,7 +1,9 @@
 //! Commands each AI player's army: hides fighters in its buildings and sends them at the user in waves.
+//! It acts only on what the player can see, so a scout has to find the user's buildings first.
 //! Fighters at home attack anyone who comes near, and answer hits without orders: see `call_for_help` in `rts/combat`.
 
 use std::collections::HashMap;
+use super::scouting::Scouting;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use crate::ai::goals::types::{GoalQueue, UnifiedGoal};
@@ -27,6 +29,7 @@ pub(crate) struct Fighters<'w, 's> {
 #[derive(SystemParam)]
 pub(crate) struct StandingBuildings<'w, 's> {
     query: Query<'w, 's, (Entity, &'static Building, &'static Garrison, &'static Transform), Without<Dying>>,
+    scouting: Scouting<'w>,
 }
 
 /// Units that could be raiding a base.
@@ -56,6 +59,32 @@ struct Wave {
 pub(crate) struct Army {
     state: ArmyState,
     waves_sent: usize,
+    /// Fighter looking for the user's buildings while none are known.
+    scout: Option<Entity>,
+}
+
+impl Army {
+    /// Keeps one of `own` exploring until a building of the user is known, then calls it home. Takes it out of the army meanwhile.
+    fn send_scout(&mut self, goals: &mut GoalQueue, player_id: u8, own: &mut Vec<FighterItem>, buildings: &StandingBuildings) {
+        if buildings.nearest_user_building(player_id, Vec3::ZERO).is_some() {
+            let home = buildings.query.iter().find(|(_, building, ..)| building.player_id == player_id);
+            let retreat = self.scout.take().zip(home).map(|(unit, (.., tf))| UnifiedGoal::Explore { unit, destination: tf.translation });
+            goals.0.extend(retreat);
+            return;
+        }
+        if own.is_empty() {
+            goals.0.extend(buildings.hidden(player_id).next().map(|(building, _)| UnifiedGoal::LeaveCover { building }));
+        }
+        let fastest_idle = || own.iter().filter(|(_, _, state, ..)| **state == UnitState::Idle).max_by(|a, b| a.3.max_speed.total_cmp(&b.3.max_speed));
+        self.scout = self.scout.filter(|scout| own.iter().any(|(entity, ..)| entity == scout)).or_else(|| fastest_idle().map(|fighter| fighter.0));
+        let Some(index) = own.iter().position(|(entity, ..)| Some(*entity) == self.scout) else { return };
+        let (unit, _, state, movement, tf) = own.swap_remove(index);
+        if *state == UnitState::Idle && movement.target_position.is_none() {
+            let scouting = &buildings.scouting;
+            let destination = scouting.unexplored_base(player_id).or_else(|| scouting.unexplored_ground(player_id, tf.translation));
+            goals.0.extend(destination.map(|destination| UnifiedGoal::Explore { unit, destination }));
+        }
+    }
 }
 
 /// Sole writer of `Army`. Launches waves and keeps them on their target.
@@ -69,13 +98,14 @@ pub(crate) fn command_armies(
     let now = time.elapsed_secs();
     for player_id in (1..).take(level.teams.len()).filter(|id| *id != USER_ID) {
         let army = armies.entry(player_id).or_default();
-        let own: Vec<_> = fighters.query.iter().filter(|(_, unit, ..)| unit.player_id == player_id).collect();
+        let mut own: Vec<_> = fighters.query.iter().filter(|(_, unit, ..)| unit.player_id == player_id).collect();
+        army.send_scout(&mut goals, player_id, &mut own, &buildings);
         match &mut army.state {
             ArmyState::Massing => {
                 let hidden: usize = buildings.hidden(player_id).map(|(_, count)| count).sum();
                 let total = own.len() + hidden;
                 let size = (level.ai.wave_size + army.waves_sent * level.ai.wave_growth).max(total / WAVE_SHARE);
-                if now < level.ai.first_attack || total < size {
+                if now < level.ai.first_attack || total < size || army.scout.is_some() {
                     buildings.guard(&mut goals, player_id, own.iter(), &mobile);
                     continue;
                 }
@@ -83,7 +113,7 @@ pub(crate) fn command_armies(
                     goals.0.extend(buildings.hidden(player_id).map(|(building, _)| UnifiedGoal::LeaveCover { building }));
                     continue;
                 }
-                let Some(wave) = Wave::launch(&own[..size], &buildings, now) else { continue };
+                let Some(wave) = Wave::launch(player_id, &own[..size], &buildings, now) else { continue };
                 army.state = ArmyState::Attacking(wave);
                 army.waves_sent += 1;
             }
@@ -103,9 +133,9 @@ pub(crate) fn command_armies(
 }
 
 impl Wave {
-    fn launch(members: &[FighterItem], buildings: &StandingBuildings, now: f32) -> Option<Self> {
+    fn launch(player_id: u8, members: &[FighterItem], buildings: &StandingBuildings, now: f32) -> Option<Self> {
         let (.., tf) = members.first()?;
-        let (target, destination) = buildings.nearest_user_building(tf.translation)?;
+        let (target, destination) = buildings.nearest_user_building(player_id, tf.translation)?;
         let travel_time = |(_, _, _, movement, tf): &FighterItem| tf.translation.distance(destination) / movement.max_speed;
         let slowest = members.iter().map(travel_time).fold(0.0, f32::max);
         let departures = members.iter().map(|member| (member.0, now + slowest - travel_time(member))).collect();
@@ -114,10 +144,10 @@ impl Wave {
 
     /// Orders idle fighters that are due to leave onto the target, choosing a new one once it falls.
     fn press_on(&mut self, goals: &mut GoalQueue, fighters: &Fighters, buildings: &StandingBuildings, now: f32) {
-        for (attacker, _, state, _, tf) in fighters.query.iter_many(self.departures.keys()) {
+        for (attacker, unit, state, _, tf) in fighters.query.iter_many(self.departures.keys()) {
             if *state != UnitState::Idle || now < self.departures[&attacker] { continue }
             if !buildings.query.contains(self.target) {
-                let Some((target, _)) = buildings.nearest_user_building(tf.translation) else { return };
+                let Some((target, _)) = buildings.nearest_user_building(unit.player_id, tf.translation) else { return };
                 self.target = target;
             }
             goals.0.push(UnifiedGoal::AttackTarget { attacker, target: self.target });
@@ -146,11 +176,11 @@ impl StandingBuildings<'_, '_> {
         goals.0.extend(idle.map(|&(attacker, ..)| UnifiedGoal::AttackTarget { attacker, target }));
     }
 
-    /// The user's unit nearest to any of a player's buildings, if it is within `GUARD_RANGE`.
+    /// The user's unit nearest to any of a player's buildings, if it is in sight and within `GUARD_RANGE`.
     fn intruder(&self, player_id: u8, mobile: &MobileUnits) -> Option<Entity> {
         let own: Vec<_> = self.query.iter().filter(|(_, building, ..)| building.player_id == player_id).map(|(.., tf)| tf.translation).collect();
         mobile.query.iter()
-            .filter(|(_, unit, _)| unit.player_id == USER_ID)
+            .filter(|(_, unit, tf)| unit.player_id == USER_ID && self.scouting.fog.is_in_sight(player_id, tf.translation))
             .map(|(entity, _, tf)| (entity, own.iter().map(|building| building.distance(tf.translation)).fold(f32::INFINITY, f32::min)))
             .filter(|(_, distance)| *distance < GUARD_RANGE)
             .min_by(|(_, a), (_, b)| a.total_cmp(b))
@@ -172,9 +202,10 @@ impl StandingBuildings<'_, '_> {
             .collect()
     }
 
-    fn nearest_user_building(&self, from: Vec3) -> Option<(Entity, Vec3)> {
+    /// The nearest of the user's buildings that a player has seen.
+    fn nearest_user_building(&self, player_id: u8, from: Vec3) -> Option<(Entity, Vec3)> {
         self.query.iter()
-            .filter(|(_, building, ..)| building.player_id == USER_ID)
+            .filter(|(entity, building, ..)| building.player_id == USER_ID && self.scouting.fog.has_seen(player_id, *entity))
             .map(|(entity, .., tf)| (entity, tf.translation))
             .min_by(|(_, a), (_, b)| a.distance(from).total_cmp(&b.distance(from)))
     }

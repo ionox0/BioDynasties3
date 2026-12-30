@@ -45,6 +45,9 @@ pub fn goal_executor(
                     move_to_range: true,
                 });
             }
+            &UnifiedGoal::Explore { unit, destination } => {
+                writers.move_events.send(MovementTargetEvent::new(unit, destination));
+            }
             UnifiedGoal::TakeCover { unit, building } => {
                 writers.garrison.send(GarrisonEvent { unit: *unit, building: *building });
             }

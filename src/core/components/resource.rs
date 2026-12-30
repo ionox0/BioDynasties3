@@ -27,3 +27,12 @@ pub struct ResourceSource {
     pub resource_type: ResourceType,
     pub amount: f32,
 }
+
+/// Time left before a corpse disappears.
+// Owned by: ResourceStatePlugin (decay_corpses)
+#[derive(Component, Debug, Clone)]
+pub struct Decay(pub Timer);
+
+/// Counts towards a checkpoint for whoever's unit reaches it first.
+#[derive(Component)]
+pub struct Fossil;

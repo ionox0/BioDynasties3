@@ -37,6 +37,7 @@
 //! call_for_help            (DamageEvent → CombatTargetEvent for its idle neighbours, spread over the enemies there)
 //! apply_healing            (HealEvent → RTSHealth)
 //! health_regen_system
+//! count_kills              (DeathEvent → ProgressEvent for the killer's player)
 //! death_system             (DeathEvent → corpse or despawn, clear targets)
 //! ```
 
@@ -50,8 +51,11 @@ use rand::Rng;
 use crate::core::components::*;
 use crate::core::GameSet;
 use crate::core::proximity_grid::ProximityGrid;
+use crate::core::checkpoints::Feat;
+use crate::rts::discovery::ProgressEvent;
 use crate::rts::movement::events::{MovementTargetEvent, StopMovementEvent};
 use crate::rts::resource::GatheringState;
+use crate::world::fog_of_war::FogOfWar;
 use self::events::{CombatStopEvent, CombatTargetEvent, DamageEvent, DeathEvent, HealEvent};
 
 #[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
@@ -60,14 +64,16 @@ pub(crate) struct CombatSet;
 /// Units that can still be hit: they have health and aren't dying.
 type Alive = (With<RTSHealth>, Without<Dying>);
 type CombatantData = (Entity, &'static mut Combat, &'static Transform, &'static RTSUnit, Option<&'static UnitState>);
-type AttackerData = (Entity, &'static mut Combat, &'static Transform, &'static CollisionRadius, Option<&'static Movement>);
+type AttackerData = (Entity, &'static RTSUnit, &'static mut Combat, &'static Transform, &'static CollisionRadius, Option<&'static Movement>);
 type CanFight = (With<Combat>, Without<Dying>);
 type IsFighter = (With<Combat>, Without<ResourceGatherer>, Without<Dying>);
+type DefenderData = (Entity, &'static RTSUnit, &'static UnitState, &'static Transform, Has<Post>, Has<Patrol>);
 type CombatStateData = (&'static mut CombatState, &'static Combat, Option<&'static Movement>, &'static mut UnitState);
 
 #[derive(SystemParam)]
 pub(crate) struct AliveUnits<'w, 's> {
     query: Query<'w, 's, (Entity, &'static Transform, &'static RTSUnit), Alive>,
+    removed: RemovedComponents<'w, 's, RTSUnit>,
 }
 
 #[derive(SystemParam)]
@@ -83,7 +89,7 @@ pub(crate) struct CombatUnits<'w, 's> {
 
 #[derive(SystemParam)]
 pub(crate) struct AttackingUnits<'w, 's> {
-    query: Query<'w, 's, AttackerData, With<RTSUnit>>,
+    query: Query<'w, 's, AttackerData>,
 }
 
 #[derive(SystemParam)]
@@ -116,7 +122,7 @@ pub(crate) struct MortalUnits<'w, 's> {
 /// Every living fighter and what it is doing.
 #[derive(SystemParam)]
 pub(crate) struct Defenders<'w, 's> {
-    query: Query<'w, 's, (Entity, &'static RTSUnit, &'static UnitState, &'static Transform, Has<Post>), IsFighter>,
+    query: Query<'w, 's, DefenderData, IsFighter>,
     /// Everyone who can fight, on any side.
     combatants: Query<'w, 's, (Entity, &'static RTSUnit, &'static Transform, &'static Combat), CanFight>,
 }
@@ -130,7 +136,7 @@ pub(crate) struct Helpers<'w, 's> {
 /// Everything that makes a unit act alive. Removed on death, leaving just the model.
 type LivingComponents = (
     RTSUnit, Position, Movement, Route, Climbing, ProximityCellTracker, Selectable,
-    RTSHealth, Combat, CombatState, Post, Entering, UnitState, (ResourceGatherer, GatheringState, Constructor),
+    RTSHealth, Combat, CombatState, Post, Patrol, Entering, UnitState, (ResourceGatherer, GatheringState, Constructor),
 );
 
 /// Units that just gained a `Combat` component.
@@ -169,6 +175,8 @@ pub(crate) mod cc {
     pub const DAMAGE_ROLL: std::ops::RangeInclusive<f32> = 0.85..=1.15;
     /// Chitin in a corpse per point of the unit's max health.
     pub const CHITIN_PER_HEALTH: f32 = 0.25;
+    /// Seconds before a corpse disappears.
+    pub const CORPSE_DURATION: f32 = 60.0;
 }
 
 // ─── Spatial target grid ─────────────────────────────────────────────────────
@@ -241,6 +249,7 @@ impl Plugin for CombatPlugin {
                     call_for_help,
                     apply_healing,
                     health_regen_system,
+                    count_kills, // Before `death_system`, which strips killers that died too.
                     death_system,
                 )
                     .chain()
@@ -302,13 +311,13 @@ fn combat_stop_handler(
 /// Refreshes the target proximity grid, validates existing targets, and auto-acquires new ones.
 fn target_management_system(
     mut combatants: CombatUnits,
-    alive: AliveUnits,
+    mut alive: AliveUnits,
+    mut target_events: EventWriter<CombatTargetEvent>,
     mut target_grid: ResMut<TargetGrid>,
-    mut removed: RemovedComponents<RTSUnit>,
     time: Res<Time>,
 ) {
     let now = time.elapsed_secs();
-    for entity in removed.read() {
+    for entity in alive.removed.read() {
         target_grid.0.remove_item(entity);
     }
     for (entity, transform, unit) in alive.query.iter() {
@@ -322,7 +331,7 @@ fn target_management_system(
         crowds.join(target);
     }
 
-    for (_, mut combat, transform, unit, activity) in combatants.query.iter_mut() {
+    for (attacker, mut combat, transform, unit, activity) in combatants.query.iter_mut() {
         if let Some(target) = combat.target {
             if alive.query.get(target).is_err() {
                 combat.target = None;
@@ -331,8 +340,9 @@ fn target_management_system(
         if combat.target.is_some() && !combat.auto_attack {
             continue;
         }
-        // Only auto-acquire from idle — respect active player move orders.
-        if !is_idle(activity) {
+        // Only auto-acquire from idle or on patrol — respect active player move orders.
+        let is_patrolling = activity == Some(&UnitState::Patrolling);
+        if !is_idle(activity) && !is_patrolling {
             continue;
         }
         let nearby = target_grid.query_nearby(transform.translation, cc::VISION_RANGE);
@@ -342,7 +352,13 @@ fn target_management_system(
             .into_iter()
             .filter(|(entity, _, pid)| *pid != unit.player_id && Some(*entity) != escaped)
             .map(|(entity, pos, _)| (entity, pos));
-        combat.target = crowds.pick(transform.translation, enemies);
+        let target = crowds.pick(transform.translation, enemies);
+        if !is_patrolling {
+            combat.target = target;
+        } else if let Some(target) = target {
+            // Patrollers are on the move, so they need a new destination too.
+            target_events.send(CombatTargetEvent { attacker, target, move_to_range: true });
+        }
     }
 }
 
@@ -352,15 +368,16 @@ fn is_idle(activity: Option<&UnitState>) -> bool {
 
 // ─── Execution & damage ──────────────────────────────────────────────────────
 
-/// Moves units toward their target, gives up on ones that escape, and fires `DamageEvent` when in range.
+/// Moves units toward their target, gives up on ones that escape or leave their player's sight, and fires `DamageEvent` when in range.
 fn combat_execution_system(
     mut attackers: AttackingUnits,
     targets: CombatTargets,
     mut orders: CombatOrders,
+    fog: Res<FogOfWar>,
     time: Res<Time>,
 ) {
     let now = time.elapsed_secs();
-    for (attacker, mut combat, atf, acol, movement) in attackers.query.iter_mut() {
+    for (attacker, unit, mut combat, atf, acol, movement) in attackers.query.iter_mut() {
         let Some(target) = combat.target else {
             combat.is_attacking = false;
             continue;
@@ -371,7 +388,7 @@ fn combat_execution_system(
             continue;
         };
         let edge_dist = atf.translation.distance(ttf.translation) - acol.radius - tcol.radius;
-        if can_flee && has_escaped(&combat, edge_dist) {
+        if can_flee && (has_escaped(&combat, edge_dist) || !fog.is_in_sight(unit.player_id, ttf.translation)) {
             combat.target = None;
             combat.escaped = Some((target, now));
             combat.is_attacking = false;
@@ -430,7 +447,7 @@ fn damage_resolution_system(
         health.last_damage_time = now;
         if health.current <= 0.0 {
             commands.entity(target_entity).insert(Dying);
-            death_events.send(DeathEvent { entity: target_entity });
+            death_events.send(DeathEvent { entity: target_entity, killer: ev.attacker });
         }
     }
 }
@@ -465,6 +482,11 @@ fn health_regen_system(
     }
 }
 
+fn count_kills(mut deaths: EventReader<DeathEvent>, units: Query<&RTSUnit>, mut progress: EventWriter<ProgressEvent>) {
+    let killers = deaths.read().filter_map(|death| units.get(death.killer).ok());
+    progress.send_batch(killers.map(|unit| ProgressEvent { player_id: unit.player_id, feat: Feat::Kills, amount: 1.0 }));
+}
+
 /// Clears dead entities as combat targets. Units become corpses holding chitin; buildings despawn.
 fn death_system(
     mut commands: Commands,
@@ -484,10 +506,10 @@ fn death_system(
             ec.despawn_recursive();
             continue;
         };
-        ec.remove::<LivingComponents>().insert(ResourceSource {
-            resource_type: ResourceType::Chitin,
-            amount: health.max * cc::CHITIN_PER_HEALTH,
-        });
+        ec.remove::<LivingComponents>().insert((
+            ResourceSource { resource_type: ResourceType::Chitin, amount: health.max * cc::CHITIN_PER_HEALTH },
+            Decay(Timer::from_seconds(cc::CORPSE_DURATION, TimerMode::Once)),
+        ));
     }
 }
 
@@ -527,7 +549,7 @@ fn retaliate_on_attack(
     }
 }
 
-/// Sends idle fighters near a unit or building under attack to fight its attacker and the enemies around it.
+/// Sends idle and patrolling fighters near a unit or building under attack to fight its attacker and the enemies around it.
 /// Answers one hit per frame: helpers only count as busy once their orders are carried out.
 fn call_for_help(
     mut damage_events: EventReader<DamageEvent>,
@@ -545,15 +567,16 @@ fn call_for_help(
     let mut crowds = Crowds::default();
     defenders.combatants.iter().filter_map(|(_, _, _, combat)| combat.target).for_each(|target| crowds.join(target));
 
-    for (helper, unit, state, tf, has_post) in &defenders.query {
+    for (helper, unit, state, tf, has_post, has_patrol) in &defenders.query {
         let is_near = tf.translation.distance(victim_tf.translation) <= cc::HELP_RANGE;
         let has_target = defenders.combatants.get(helper).is_ok_and(|(_, _, _, combat)| combat.target.is_some());
-        if unit.player_id != victim.player_id || *state != UnitState::Idle || !is_near || has_target {
+        let is_free = matches!(state, UnitState::Idle | UnitState::Patrolling) && !has_target;
+        if unit.player_id != victim.player_id || !is_near || !is_free {
             continue;
         }
         let Some(target) = crowds.pick(tf.translation, enemies.iter().copied()) else { return };
         target_events.send(CombatTargetEvent { attacker: helper, target, move_to_range: true });
-        if !has_post {
+        if !has_post && !has_patrol {
             commands.entity(helper).insert(Post(tf.translation));
         }
     }
@@ -588,7 +611,8 @@ fn update_combat_states(
 ) {
     let now = time.elapsed_secs();
     for (mut state, combat, movement, mut unit_state) in units.query.iter_mut() {
-        if is_busy_elsewhere(&unit_state) {
+        let is_on_patrol = *unit_state == UnitState::Patrolling && combat.target.is_none();
+        if is_on_patrol || is_busy_elsewhere(&unit_state) {
             continue;
         }
         let new_state = derive_combat_state(combat, movement, &alive_transforms.query);

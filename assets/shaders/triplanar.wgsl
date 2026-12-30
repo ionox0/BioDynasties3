@@ -11,6 +11,11 @@
 @group(2) @binding(2) var low_texture: texture_2d<f32>;
 @group(2) @binding(3) var patch_texture: texture_2d<f32>;
 @group(2) @binding(4) var cliff_texture: texture_2d<f32>;
+// Brightness of the ground under the fog of war, stretched over the whole map.
+@group(2) @binding(5) var fog_of_war: texture_2d<f32>;
+
+// Matches `MAP_SIZE * 2` in the game's constants.
+const MAP_WIDTH: f32 = 6000.0;
 
 fn hash22(p: vec2<f32>) -> vec2<f32> {
     let q = vec2<f32>(dot(p, vec2<f32>(127.1, 311.7)), dot(p, vec2<f32>(269.5, 183.3)));
@@ -133,10 +138,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Lift toward pale tones so dark units contrast against the ground
     let base_color = mix(ground_color(in.world_position.xyz, world_normal), vec3<f32>(1.0), 0.0375);
-    let color = vec4<f32>(base_color * shading, 1.0);
+    var color = vec4<f32>(base_color * shading, 1.0);
 #ifdef DISTANCE_FOG
-    return apply_fog(fog, color, in.world_position.xyz, view.world_position.xyz);
-#else
-    return color;
+    color = apply_fog(fog, color, in.world_position.xyz, view.world_position.xyz);
 #endif
+    // After haze, which would otherwise glow over unexplored ground.
+    let seen = textureSampleLevel(fog_of_war, ground_sampler, in.world_position.xz / MAP_WIDTH + 0.5, 0.0).r;
+    return vec4<f32>(color.rgb * seen, 1.0);
 }

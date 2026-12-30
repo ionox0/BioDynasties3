@@ -75,6 +75,7 @@ fn get_unit_task(
         match us {
             UnitState::Idle => return "Idle".to_string(),
             UnitState::Moving => return "Moving".to_string(),
+            UnitState::Patrolling => return "Patrolling".to_string(),
             UnitState::MovingToResource => return "Moving to Resource".to_string(),
             UnitState::Gathering => {
                 return gatherer

@@ -1,6 +1,7 @@
 //! Core game components and systems.
 
 pub mod collision;
+pub mod checkpoints;
 pub mod components;
 pub mod constants;
 pub mod logging_utils;

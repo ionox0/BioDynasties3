@@ -1,17 +1,21 @@
 //! Bottom action bar — always-visible panel combining:
 //!   • BUILD section (left): placement buttons for Queen, Nursery and Warrior Chamber.
 //!   • PRODUCE section (right): unit buttons for the currently selected building, and one to empty its garrison.
+//!   • A button to select every idle worker (far right).
 //!
-//! Fires `StartPlacementEvent`, `QueueProductionEvent` and `ReleaseGarrisonEvent` via events only.
+//! Fires `StartPlacementEvent`, `QueueProductionEvent`, `ReleaseGarrisonEvent` and selection changes via events only.
 //! No direct mutation of `BuildingPlacement` or `ProductionQueue`.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use crate::core::components::{Building, BuildingType, Garrison, ProductionQueue, Selectable, UnitType};
+use crate::ai::USER_ID;
+use crate::core::checkpoints::Progress;
+use crate::core::components::{Building, BuildingType, Dying, Garrison, ProductionQueue, ResourceGatherer, RTSUnit, Selectable, Team, UnitState, UnitType};
 use crate::core::resources::PlayerTeams;
 use crate::rts::combat::garrison::ReleaseGarrisonEvent;
 use crate::rts::construction::ConstructionCompletedEvent;
 use crate::rts::production::QueueProductionEvent;
+use crate::rts::selection::{SelectionChangedEvent, SelectionClearedEvent};
 use crate::ui::placement::StartPlacementEvent;
 
 // ─── SystemParam query structs ────────────────────────────────────────────────
@@ -48,6 +52,18 @@ pub(crate) struct ChangedGarrisons<'w, 's> {
 #[derive(SystemParam)]
 pub(crate) struct ReleaseButtons<'w, 's> {
     query: Query<'w, 's, (&'static Interaction, &'static ReleaseButton), ButtonInteractionChanged>,
+}
+
+#[derive(SystemParam)]
+struct IdleWorkerButtons<'w, 's> {
+    query: Query<'w, 's, &'static Interaction, (Changed<Interaction>, With<IdleWorkersButton>)>,
+}
+
+type IsLivingWorker = (With<ResourceGatherer>, Without<Dying>);
+
+#[derive(SystemParam)]
+struct LivingWorkers<'w, 's> {
+    query: Query<'w, 's, (Entity, &'static RTSUnit, &'static UnitState), IsLivingWorker>,
 }
 
 #[derive(SystemParam)]
@@ -92,6 +108,10 @@ pub struct UnitProductionButton {
 #[derive(Component)]
 pub struct ReleaseButton(Entity);
 
+/// Button that selects all of the user's idle workers.
+#[derive(Component)]
+struct IdleWorkersButton;
+
 /// How many units the batch button under each unit queues at once.
 const BATCH_SIZE: usize = 10;
 
@@ -104,7 +124,8 @@ impl Plugin for ActionPanelPlugin {
         app.add_systems(Startup, setup_action_panel)
             .add_systems(
                 Update,
-                (handle_build_buttons, update_units_section, handle_unit_buttons, handle_release_button, update_queue_display).chain(),
+                // Clicks first, or rebuilding the section would lose them.
+                (handle_build_buttons, handle_unit_buttons, handle_release_button, handle_idle_workers_button, update_units_section, update_queue_display).chain(),
             );
     }
 }
@@ -115,6 +136,7 @@ fn setup_action_panel(mut commands: Commands) {
     commands
         .spawn((
             ActionPanel,
+            Interaction::default(), // Keeps clicks from reaching the world.
             Node {
                 position_type: PositionType::Absolute,
                 bottom: Val::Px(0.0),
@@ -138,6 +160,7 @@ fn setup_action_panel(mut commands: Commands) {
                 BackgroundColor(Color::srgb(0.3, 0.3, 0.3)),
             ));
             spawn_produce_section(parent);
+            spawn_production_button(parent, IdleWorkersButton, "Select idle\nworkers".to_string(), 46.0);
         });
 }
 
@@ -231,6 +254,44 @@ fn spawn_unit_button(parent: &mut ChildBuilder, building: Entity, unit_type: Uni
     });
 }
 
+/// Stands in for a unit the player has yet to discover.
+fn spawn_silhouette(parent: &mut ChildBuilder, image: Handle<Image>, hint: String) {
+    let card = Node {
+        width: Val::Px(80.0),
+        min_height: Val::Px(64.0),
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        ..default()
+    };
+    parent.spawn((card, BackgroundColor(Color::BLACK))).with_children(|card| {
+        card.spawn((
+            ImageNode { image, color: Color::srgb(0.25, 0.25, 0.3), ..default() },
+            Node { width: Val::Px(34.0), height: Val::Px(34.0), ..default() },
+        ));
+        card.spawn((
+            Text::new(format!("???\n{hint}")),
+            TextFont { font_size: 9.0, ..default() },
+            TextColor(Color::srgb(0.6, 0.6, 0.6)),
+            TextLayout::new_with_justify(JustifyText::Center),
+        ));
+    });
+}
+
+fn silhouette(team: Team) -> String {
+    let icon = match team {
+        Team::Ants => "delapouite/ant",
+        Team::Bees => "lorc/bee",
+        Team::Flies => "delapouite/fly",
+        Team::Dragonflies => "lorc/dragonfly",
+        Team::Mantises => "delapouite/praying-mantis",
+        Team::Scorpions => "lorc/scorpion",
+        Team::Spiders => "carl-olsen/spider-alt",
+        Team::Centipedes => "lorc/centipede",
+    };
+    format!("icons_2/ffffff/000000/1x1/{icon}.png")
+}
+
 /// Price of `count` units, such as `74N 37C` (nectar and chitin).
 fn cost_label(unit_type: UnitType, count: usize) -> String {
     let nectar = unit_type.build_cost_nectar() * count as f32;
@@ -272,18 +333,18 @@ fn handle_build_buttons(
     }
 }
 
-/// Rebuilds unit buttons whenever any building's selection state, a team, or the selected building's garrison changes,
-/// or a building is finished.
+/// Rebuilds unit buttons whenever any building's selection state, a team, the selected building's garrison
+/// or progress towards a checkpoint changes, or a building is finished.
 fn update_units_section(
     mut commands: Commands,
     section: ActionPanelSections,
     (changed, garrisons, mut completed): (ChangedSelectionBuildings, ChangedGarrisons, EventReader<ConstructionCompletedEvent>),
     all_buildings: AllBuildings,
-    teams: Res<PlayerTeams>,
+    (teams, progress, asset_server): (Res<PlayerTeams>, Res<Progress>, Res<AssetServer>),
 ) {
     let is_garrison_changed = garrisons.query.iter().any(|selectable| selectable.is_selected);
     let is_any_completed = completed.read().count() > 0;
-    if changed.query.is_empty() && !teams.is_changed() && !is_garrison_changed && !is_any_completed { return; }
+    if changed.query.is_empty() && !teams.is_changed() && !progress.is_changed() && !is_garrison_changed && !is_any_completed { return; }
     let Ok(section_entity) = section.query.get_single() else { return };
     commands.entity(section_entity).despawn_descendants();
     let Some((building_entity, building, garrison, _)) = all_buildings.query.iter().find(|(_, building, _, sel)| sel.is_selected && building.is_complete) else {
@@ -292,7 +353,12 @@ fn update_units_section(
     let Some(team) = teams.0.get(&building.player_id) else { return };
     commands.entity(section_entity).with_children(|parent| {
         for unit_type in team.units().iter().copied().filter(|unit| unit.required_building() == building.building_type) {
-            spawn_unit_button(parent, building_entity, unit_type);
+            let hints: Vec<String> = progress.missing(building.player_id, unit_type).map(|missing| progress.hint(building.player_id, missing)).collect();
+            if hints.is_empty() {
+                spawn_unit_button(parent, building_entity, unit_type);
+            } else {
+                spawn_silhouette(parent, asset_server.load(silhouette(*team)), hints.join("\n"));
+            }
         }
         if !garrison.0.is_empty() {
             let label = format!("Release\n{}/{}", garrison.0.len(), Garrison::CAPACITY);
@@ -319,6 +385,22 @@ fn handle_release_button(buttons: ReleaseButtons, mut releases: EventWriter<Rele
             releases.send(ReleaseGarrisonEvent { building: button.0 });
         }
     }
+}
+
+/// Replaces the selection with every idle worker of the user, or leaves it alone if there are none.
+fn handle_idle_workers_button(
+    buttons: IdleWorkerButtons,
+    workers: LivingWorkers,
+    mut cleared: EventWriter<SelectionClearedEvent>,
+    mut changed: EventWriter<SelectionChangedEvent>,
+) {
+    if !buttons.query.iter().any(|interaction| *interaction == Interaction::Pressed) { return }
+    let mut idle = workers.query.iter()
+        .filter(|(_, unit, state)| unit.player_id == USER_ID && **state == UnitState::Idle)
+        .peekable();
+    if idle.peek().is_none() { return }
+    cleared.send(SelectionClearedEvent);
+    changed.send_batch(idle.map(|(entity, ..)| SelectionChangedEvent { entity, is_selected: true }));
 }
 
 /// Text showing the selected building's production queue.

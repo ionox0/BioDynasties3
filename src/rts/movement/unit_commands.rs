@@ -1,6 +1,7 @@
 //! Player unit command system.
 //!
-//! Translates right-clicks on the highlighted entity into attack, gather and movement events.
+//! Translates right-clicks on the highlighted entity into attack, gather and movement events,
+//! or into a rally point when only buildings are selected.
 //! Does not mutate any component directly.
 //!
 //! For AI units: send the same events (SetTargetResourceEvent + MovementTargetEvent)
@@ -10,11 +11,12 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use crate::core::components::*;
 use crate::core::GameSet;
-use crate::core::constants::ui::*;
 use crate::rts::combat::events::{CombatStopEvent, CombatTargetEvent};
 use crate::rts::combat::garrison::GarrisonEvent;
 use crate::rts::construction::BuildEvent;
 use crate::rts::cursor_manager::CursorState;
+use crate::rts::production::SetRallyPointEvent;
+use crate::ui::placement::{handle_placement_cancel, BuildingPlacement, PlacementMode};
 use crate::world::static_terrain::StaticTerrainHeights;
 use crate::rts::resource::events::{ClearTargetResourceEvent, ResetCargoEvent, SetTargetResourceEvent};
 use super::events::{MovementTargetEvent, UnitArrivedEvent};
@@ -25,7 +27,12 @@ impl Plugin for UnitCommandsPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (right_click_command, clear_move_activity_on_arrival).in_set(GameSet::RtsUpdate),
+            (
+                right_click_command,
+                rally_command.before(handle_placement_cancel), // The same click cancels placement.
+                clear_move_activity_on_arrival,
+            )
+                .in_set(GameSet::RtsUpdate),
         );
     }
 }
@@ -33,9 +40,11 @@ impl Plugin for UnitCommandsPlugin {
 /// A unit that can receive orders, plus whether it can gather and fight.
 type OrderableUnitData = (Entity, &'static Selectable, Option<&'static ResourceGatherer>, Option<&'static Combat>);
 
+type IsUnit = (With<RTSUnit>, Without<Building>);
+
 #[derive(SystemParam)]
-struct CommandTargets<'w, 's> {
-    selectables: Query<'w, 's, OrderableUnitData, With<RTSUnit>>,
+pub(crate) struct CommandTargets<'w, 's> {
+    selectables: Query<'w, 's, OrderableUnitData, IsUnit>,
     units: Query<'w, 's, &'static RTSUnit>,
     buildings: Query<'w, 's, &'static Building>,
     resources: Query<'w, 's, (Entity, &'static Transform, &'static ResourceSource)>,
@@ -52,22 +61,13 @@ struct CommandTargets<'w, 's> {
 
 /// Orders all selected units to act on the highlighted entity on right-click: attack an enemy,
 /// construct or hide in their own building, gather a resource, or otherwise move to the clicked ground.
-fn right_click_command(
+pub(crate) fn right_click_command(
     mouse_button: Res<ButtonInput<MouseButton>>,
-    windows: Query<&Window>,
     cursor: Res<CursorState>,
     mut targets: CommandTargets,
     terrain: Res<StaticTerrainHeights>,
 ) {
-    if !mouse_button.just_pressed(MouseButton::Right) {
-        return;
-    }
-
-    let window = windows.single();
-    let Some(cursor_pos) = window.cursor_position() else {
-        return;
-    };
-    if !is_click_in_game_area(cursor_pos, window) {
+    if !mouse_button.just_pressed(MouseButton::Right) || cursor.is_over_ui {
         return;
     }
 
@@ -89,6 +89,12 @@ fn right_click_command(
     // Per-entity: state, resource target, combat stop, movement.
     for &(entity, has_gatherer, has_combat, must_deliver) in &selected {
         targets.commands.entity(entity).remove::<Entering>();
+        // Attacks only interrupt a unit's job (gathering, patrolling); any other order replaces it.
+        if let (Some(target), true) = (enemy, has_combat) {
+            targets.combat_target_events.send(CombatTargetEvent { attacker: entity, target, move_to_range: true });
+            continue;
+        }
+        targets.commands.entity(entity).remove::<Patrol>();
         if let (Some((site, false)), true) = (own_building, has_gatherer) {
             targets.build_events.send(BuildEvent { worker: entity, site });
             continue;
@@ -98,10 +104,6 @@ fn right_click_command(
         }
         if let (Some((building, true)), true) = (own_building, has_combat) {
             targets.garrison_events.send(GarrisonEvent { unit: entity, building });
-            continue;
-        }
-        if let (Some(target), true) = (enemy, has_combat) {
-            targets.combat_target_events.send(CombatTargetEvent { attacker: entity, target, move_to_range: true });
             continue;
         }
         if has_combat {
@@ -119,6 +121,30 @@ fn right_click_command(
             .map_or(ground_destination, |(_, pos, _)| *pos);
         targets.move_events.send(MovementTargetEvent::new(entity, destination));
     }
+}
+
+/// Sets the rally point of the selected buildings on right-click, unless units are selected too.
+/// Right-clicking a building itself clears its rally point.
+fn rally_command(
+    mouse_button: Res<ButtonInput<MouseButton>>,
+    (cursor, placement): (Res<CursorState>, Res<BuildingPlacement>),
+    selectables: Query<(Entity, &Selectable, Has<Building>)>,
+    terrain: Res<StaticTerrainHeights>,
+    mut rallies: EventWriter<SetRallyPointEvent>,
+) {
+    if !mouse_button.just_pressed(MouseButton::Right) || cursor.is_over_ui || placement.mode != PlacementMode::None {
+        return;
+    }
+    let selected = || selectables.iter().filter(|(_, selectable, _)| selectable.is_selected);
+    if !selected().all(|(.., is_building)| is_building) {
+        return;
+    }
+    let open = terrain.find_passable_near(cursor.world_position.xz());
+    let point = Vec3::new(open.x, terrain.get_height(open.x, open.y), open.y);
+    rallies.send_batch(selected().map(|(building, ..)| SetRallyPointEvent {
+        building,
+        rally: (cursor.hovered != Some(building)).then_some(point),
+    }));
 }
 
 /// True for a full gatherer sent to more of what it already carries: it drops that off on the way.
@@ -153,12 +179,4 @@ fn clear_move_activity_on_arrival(
             commands.entity(ev.entity).insert(UnitState::Idle);
         }
     }
-}
-
-fn is_click_in_game_area(cursor_pos: Vec2, window: &Window) -> bool {
-    let w = window.width();
-    let h = window.height();
-    cursor_pos.x < (w - RIGHT_UI_WIDTH)
-        && cursor_pos.y > TOP_UI_HEIGHT
-        && cursor_pos.y < (h - BOTTOM_UI_HEIGHT)
 }

@@ -6,6 +6,7 @@
 use bevy::ecs::system::SystemParam;
 use bevy::input::InputSystem;
 use bevy::prelude::*;
+use bevy::ui::UiSystem;
 use crate::core::components::{ResourceSource, Selectable};
 use crate::world::static_terrain::StaticTerrainHeights;
 
@@ -17,19 +18,22 @@ const MIN_HIT_RATIO: f32 = 0.025;
 const GROUND_TOLERANCE: f32 = 0.1;
 const MAX_GROUND_STEPS: usize = 512;
 
-/// Everything the cursor can hover: units and buildings, then resources and corpses.
+/// Everything the cursor can hover unless fog hides it: units and buildings, then resources and corpses.
 #[derive(SystemParam)]
 struct CursorTargets<'w, 's> {
-    selectables: Query<'w, 's, (Entity, &'static Transform, &'static Selectable)>,
-    resources: Query<'w, 's, (Entity, &'static Transform), With<ResourceSource>>,
+    selectables: Query<'w, 's, (Entity, &'static Transform, &'static Selectable, &'static InheritedVisibility)>,
+    resources: Query<'w, 's, (Entity, &'static Transform, &'static InheritedVisibility), With<ResourceSource>>,
+    /// Panels and buttons. Clicks on them don't reach the world.
+    ui: Query<'w, 's, &'static Interaction>,
 }
 
-/// Current cursor state — ground position and the entity under it.
+/// Current cursor state — ground position, the entity under it, and whether UI covers them.
 // Owned by: CursorManagerPlugin (update_cursor_state)
 #[derive(Resource, Debug, Default)]
 pub struct CursorState {
     pub hovered: Option<Entity>,
     pub world_position: Vec3,
+    pub is_over_ui: bool,
 }
 
 pub struct CursorManagerPlugin;
@@ -37,7 +41,7 @@ pub struct CursorManagerPlugin;
 impl Plugin for CursorManagerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CursorState>()
-            .add_systems(PreUpdate, update_cursor_state.after(InputSystem));
+            .add_systems(PreUpdate, update_cursor_state.after(InputSystem).after(UiSystem::Focus));
     }
 }
 
@@ -48,6 +52,7 @@ fn update_cursor_state(
     targets: CursorTargets,
     terrain: Res<StaticTerrainHeights>,
 ) {
+    cursor_state.is_over_ui = targets.ui.iter().any(|interaction| *interaction != Interaction::None);
     let Ok(window) = windows.get_single() else { return };
     let Ok((camera, camera_tf)) = camera_q.get_single() else { return };
     let Some(ray) = window.cursor_position().and_then(|pos| camera.viewport_to_world(camera_tf, pos).ok()) else {
@@ -58,10 +63,10 @@ fn update_cursor_state(
     cursor_state.world_position = ground_hit(&ray, &terrain);
 
     // Their hit spheres rest on the ground, so tall buildings are clickable above the base.
-    let selectables = targets.selectables.iter().map(|(entity, tf, selectable)| {
+    let selectables = targets.selectables.iter().filter(|(.., visibility)| visibility.get()).map(|(entity, tf, selectable, _)| {
         (entity, tf.translation + Vec3::Y * selectable.selection_radius, selectable.selection_radius)
     });
-    let resources = targets.resources.iter().map(|(entity, tf)| (entity, tf.translation, tf.scale.x * RESOURCE_HIT_RATIO));
+    let resources = targets.resources.iter().filter(|(.., visibility)| visibility.get()).map(|(entity, tf, _)| (entity, tf.translation, tf.scale.x * RESOURCE_HIT_RATIO));
     cursor_state.hovered = closest_hit(&ray, selectables.chain(resources));
 }
 

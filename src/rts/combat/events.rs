@@ -20,6 +20,7 @@ pub struct DamageEvent {
 #[derive(Event, Debug, Clone)]
 pub struct DeathEvent {
     pub entity: Entity,
+    pub killer: Entity,
 }
 
 /// Fired as a building is constructed to restore a fraction of its max health.

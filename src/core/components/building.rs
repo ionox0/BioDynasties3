@@ -55,8 +55,11 @@ pub struct Occupant {
 /// Field ownership:
 /// - `queued`    — `ProductionPlugin` (apply_production_queue_events, via events)
 /// - `progress`  — `ProductionPlugin` (production_queue_system, direct write)
+/// - `rally`     — `ProductionPlugin` (set_rally_points, via events)
 #[derive(Component, Debug, Clone, Default)]
 pub struct ProductionQueue {
     pub queued: Vec<UnitType>,
     pub progress: f32,
+    /// Where new units gather. Without one, they scatter around the building.
+    pub rally: Option<Vec3>,
 }
